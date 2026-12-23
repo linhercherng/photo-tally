@@ -27,9 +27,61 @@ function png(pills) {
     chunk('IDAT',zlib.deflateSync(Buffer.concat(rows))),chunk('IEND',Buffer.alloc(0))])
 }
 
+async function checkCamera(browser) {
+  const page=await browser.newPage({
+    viewport:{width:390,height:844},isMobile:true,hasTouch:true,deviceScaleFactor:2
+  })
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  page.on('request',r=>{if(/^https?:/.test(r.url())) errors.push(r.url())})
+  await page.goto(pathToFileURL(path.resolve('index.html')).href)
+  const $=s=>page.locator(s)
+  assert.equal(await $('#camera').count(),1,'mobile needs its own rear camera input')
+  assert.ok(await $('#startCamera').isVisible())
+  assert.equal(await $('.mark').count(),0,'start without demo counts on phones')
+  assert.equal(await $('#files').getAttribute('capture'),null)
+  const takePhoto=async (button,files)=>{
+    const wait=page.waitForEvent('filechooser',{timeout:4000})
+    await $(button).tap()
+    const dialog=await wait
+    assert.equal(dialog.isMultiple(),false)
+    assert.equal(await dialog.element().getAttribute('capture'),'environment')
+    assert.equal(await dialog.element().getAttribute('accept'),'image/*')
+    await dialog.setFiles(files)
+  }
+  const blue=[170,215,231], red=[235,108,99]
+  const frame={name:'image.png',mimeType:'image/png',buffer:png([
+    [100,100,28,blue],[200,150,28,blue],[330,150,25,red]
+  ])}
+  await takePhoto('#startCamera',[frame])
+  await page.waitForSelector('.mark',{timeout:8000})
+  assert.equal(await $('.mark').count(),3)
+  assert.equal(await $('#total').innerText(),'3')
+  assert.deepEqual(await $('#groups b').allInnerTexts(),['2','1'])
+  assert.equal(await $('#camera').inputValue(),'')
+  const firstName=await $('#filename').innerText()
+  assert.ok(await $('#takePhoto').isVisible())
+  await takePhoto('#takePhoto',[])
+  assert.equal(await $('#total').innerText(),'3','cancel must keep the previous result')
+  await takePhoto('#takePhoto',[frame])
+  await page.waitForSelector('#strip .thumb:nth-of-type(2)',{timeout:8000})
+  assert.notEqual(await $('#filename').innerText(),firstName,'same-named photos must remain distinguishable')
+  await $('#batch').tap()
+  assert.equal(await $('#total').innerText(),'6')
+  await $('#single').tap()
+  for(const [width,height] of [[320,568],[390,844],[844,390]]) {
+    await page.setViewportSize({width,height})
+    assert.ok(await $('#takePhoto').isVisible())
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'mobile width '+width)
+  }
+  assert.deepEqual(errors,[])
+  await page.close()
+}
+
 async function check() {
   const browser=await chromium.launch()
   try {
+    await checkCamera(browser)
     const page=await browser.newPage({viewport:{width:1440,height:940}})
     const errors=[]
     page.on('pageerror',e=>errors.push(e.message))

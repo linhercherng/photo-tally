@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#075b4e">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' file: blob: data:; worker-src blob:; base-uri 'none'; form-action 'none'">
   <title>逐粒點算 · Photo Tally</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%23075f50'/%3E%3Cg transform='rotate(43 20 20)'%3E%3Crect x='14' y='7' width='12' height='26' rx='6' fill='white'/%3E%3Cpath d='M14 20h12v7a6 6 0 0 1-12 0z' fill='%2392e8bd'/%3E%3C/g%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <script src="src/detect.js" defer></script>
   <script src="src/tally.js" defer></script>
@@ -19,7 +20,9 @@
     <h1><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#075f50"/><path d="M9 15V9h6m10 22h6v-6" stroke="#96efd0" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><g transform="rotate(43 20 20)"><rect x="14" y="7" width="12" height="26" rx="6" fill="white"/><path fill="#92e8bd" d="M14 20h12v7a6 6 0 0 1-12 0z"/><path d="M14 20h12" stroke="#075f50" stroke-width="2"/></g></svg>逐粒點算 <span>Photo Tally</span></h1>
     <span class="local"><i data-icon="shield"></i>僅在本機處理</span>
     <button id="help" class="quiet" aria-label="使用說明"><i data-icon="help"></i><span>使用說明</span></button>
-    <button id="open" class="primary"><i data-icon="upload"></i>加入照片</button>
+    <button id="open" class="primary"><i data-icon="photo"></i><span class="desktop">加入照片</span><span class="mobile">相簿</span></button>
+    <button id="takePhoto" class="primary mobile"><i data-icon="camera"></i>拍照</button>
+    <input id="camera" type="file" accept="image/*" capture="environment" hidden>
     <input id="files" type="file" multiple accept="image/png,image/jpeg,image/webp,image/avif,image/heic,image/heif" hidden>
   </div>
 </header>
@@ -41,10 +44,28 @@
           </div>
         </div>
         <div id="empty" hidden>
-          <i data-icon="photo"></i><h2>加入照片開始點算</h2>
-          <p>支援多張照片，也可以直接拖放或貼上。</p>
-          <button class="primary" id="choose">選擇照片</button>
+          <i data-icon="photo"></i>
+          <svg class="mobile scan" viewBox="0 0 240 180" aria-hidden="true">
+            <circle cx="120" cy="90" r="86" fill="#e3f4ec"/>
+            <path d="M36 58V36q0-8 8-8h22m108 0h22q8 0 8 8v22m0 64v22q0 8-8 8h-22m-108 0H44q-8 0-8-8v-22" stroke="#075f50" stroke-width="4" fill="none" stroke-linecap="round"/>
+            <g transform="rotate(-38 88 80)">
+              <rect x="49" y="62" width="78" height="36" rx="18" fill="#74cb94"/>
+              <path d="M88 62h-21a18 18 0 0 0 0 36h21Z" fill="#117363"/>
+              <path d="M61 72h14m23 0h15" stroke="#fff" stroke-opacity=".4" stroke-width="4" stroke-linecap="round"/>
+            </g>
+            <circle cx="158" cy="72" r="21" fill="#94c3ee"/>
+            <circle cx="136" cy="122" r="20" fill="#ffb778"/>
+            <g stroke="white" stroke-width="2"><circle cx="88" cy="80" r="12" fill="#075f50"/><circle cx="158" cy="72" r="12" fill="#3358ab"/><circle cx="136" cy="122" r="12" fill="#ab451c"/></g>
+            <g text-anchor="middle" fill="white" font-weight="bold" font-size="14"><text x="88" y="85">1</text><text x="158" y="77">2</text><text x="136" y="127">3</text></g>
+          </svg>
+          <h2 class="desktop">加入照片開始點算</h2>
+          <h2 class="mobile">拍一張，逐顆點算</h2>
+          <p class="desktop">支援多張照片，也可以直接拖放或貼上。</p>
+          <p class="mobile">將膠囊、圓錠平鋪，從正上方拍攝。<br>拍完會自動標記、分類並加總。</p>
+          <button class="primary mobile" id="startCamera"><i data-icon="camera"></i>拍照點算</button>
+          <button class="primary" id="choose"><i data-icon="photo"></i><span class="desktop">選擇照片</span><span class="mobile">從相簿選取</span></button>
           <button class="quiet" id="loadExample">開啟混合範例</button>
+          <p class="mobile privacy"><i data-icon="shield"></i>照片只在本機分析，不會上傳</p>
         </div>
         <div id="busy" role="status" hidden><progress></progress><span></span></div>
       </div>
@@ -108,7 +129,7 @@
 <dialog id="guide">
   <div class="heading"><h2>使用說明</h2><button class="quiet close" aria-label="關閉"><i data-icon="close"></i></button></div>
   <ol>
-    <li><b>拍攝</b>　讓膠囊或圓錠在素色托盤上平鋪一層。從正上方拍攝，保持清晰，避免反光與遮擋。</li>
+    <li><b>拍攝</b>　把膠囊或圓錠平鋪一層，從正上方拍攝。手機按「拍照點算」，拍完確認使用照片就會自動計數。按「拍照」可再加一張。相機未開啟時，可先拍照再從相簿選取。</li>
     <li><b>加入照片</b>　選取一張或多張照片，也可直接拖放或貼上。第一次加入照片時，會自動移除示範資料。</li>
     <li><b>核對</b>　使用放大與原圖比對。點編號可改類別，點鉛筆可整類改名。橘色小點代表建議優先核對，其他標記也需確認。</li>
     <li><b>校正</b>　選「補標」後輸入或挑選類別，再點漏掉的位置。「刪除」可連續移除誤判，按 Ctrl + Z 復原。放大後可捲動圖片。</li>

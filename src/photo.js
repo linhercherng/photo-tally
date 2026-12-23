@@ -39,7 +39,8 @@ const Photos=(()=>{
   }
   async function read(file) {
     const demo=!file
-    if(file && !/^image\/(jpeg|png|webp|avif|heic|heif|bmp)$/i.test(file.type)) {
+    if(file && !/^image\/(jpe?g|png|webp|avif|heic|heif|bmp)$/i.test(file.type) &&
+        !(!file.type && /\.(jpe?g|png|webp|avif|heic|heif|bmp)$/i.test(file.name))) {
       throw new Error('不支援此格式')
     }
     const url=URL.createObjectURL(file || await blob(samplePhoto()))
@@ -57,7 +58,12 @@ const Photos=(()=>{
       ctx.drawImage(img,0,0,reduced.width,reduced.height)
       const raw=await analyze(ctx.getImageData(0,0,reduced.width,reduced.height))
       const marks=raw.map(p=>({...p,x:p.x*width/reduced.width,y:p.y*height/reduced.height,r:p.r/ratio}))
-      return {name:demo?'混合膠囊與圓錠':file.name,demo,url,marks,width,height,history:[]}
+      // Keep only a small preview in the strip, even for 12 MP camera files.
+      const scale=Math.min(1,192/Math.max(reduced.width,reduced.height))
+      const thumb=canvas(Math.max(1,Math.round(reduced.width*scale)),Math.max(1,Math.round(reduced.height*scale)))
+      thumb.getContext('2d').drawImage(reduced,0,0,thumb.width,thumb.height)
+      return {name:demo?'混合膠囊與圓錠':file.name,demo,url,thumb:thumb.toDataURL('image/jpeg',.82),
+        marks,width,height,history:[]}
     } catch (error) {
       URL.revokeObjectURL(url)
       throw error

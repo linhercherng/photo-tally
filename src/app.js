@@ -4,7 +4,7 @@ const $=id=>document.getElementById(id)
 const icons={
   shield:'M12 3 4 6v6c0 5 5 8 8 10 3-2 8-5 8-10V6Z M8.5 12l2.5 2.5 4.5-5',
   help:'M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0 M9 9a3 3 0 1 1 4 2.8Q12 12 12 14 M12 17h.01',
-  upload:'M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5',
+  camera:'M4 6h3l2-3h6l2 3h3q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V8q0-2 2-2Z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0',
   photo:'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Z M3 17l5-5 5 5 3-3 5 5M17 8a1.6 1.6 0 1 1-3.2 0 1.6 1.6 0 1 1 3.2 0',
   eye:'M2 12Q12 -4 22 12 12 28 2 12Z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
   trash:'M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7m4-7v7',
@@ -48,7 +48,8 @@ function notify(message) {
   timer=setTimeout(()=>$('notice').hidden=true,5000)
 }
 
-let photos=[], current, tool='inspect', original=false, batch=false, zoom=1, editing
+const mobile=matchMedia('(max-width:830px), (pointer:coarse)')
+let photos=[], current, tool='inspect', original=false, batch=false, zoom=1, editing, shot=0
 const labels=()=>[...Tally.summarize(photos).keys()]
 const penModes=['inspect','add','erase']
 
@@ -97,7 +98,7 @@ function renderStrip() {
     const el=button(p.name+'，'+p.marks.length+' 顆','thumb',()=>select(p))
     const img=make('img')
     img.alt=''
-    img.src=p.url
+    img.src=p.thumb
     img.loading='lazy'
     el.append(img,make('span','',p.marks.length))
     pressed(el,p===current)
@@ -171,7 +172,7 @@ function renderTools() {
     tool==='add'?'輸入或選擇類別，再點照片中漏掉的物件。':
     tool==='erase'?'點選誤判的編號即可刪除，其他編號會依序更新。':
     '點選照片中的編號，可修改類別或刪除標記。'
-  $('hint').textContent=current?.demo?'拖放或貼上照片，開始點算':!current?'可拖放或貼上照片':
+  $('hint').textContent=current?.demo?(mobile.matches?'拍照或從相簿選取':'拖放或貼上照片，開始點算'):!current?'可拖放或貼上照片':
     original?'目前顯示原圖':zoom>1?'捲動查看照片細節':current.width+' × '+current.height+' px'
   for(const id of [...penModes,'fit','original','exportImage','exportCsv','batch','single']) $(id).disabled=!current
   if(!current) $('zoomIn').disabled=$('zoomOut').disabled=true
@@ -193,6 +194,7 @@ function refresh(){
 }
 function select(photo) {
   current=photo
+  document.body.classList.toggle('waiting',!current)
   batch=original=false
   tool='inspect'
   zoom=1
@@ -258,14 +260,19 @@ function setBusy(state) {
     panel.inert=state
   }
 }
-function load(files){
+function load(files,captured=false){
   pending++
   setBusy(true)
   queue=queue.then(async()=>{
     const loaded=[], failed=[]
     for(const [i,file] of files.entries()){
       $('busy').querySelector('span').textContent='正在點算 '+(i+1)+' / '+files.length
-      try { loaded.push(await Photos.read(file)) }
+      try {
+        const photo=await Photos.read(file)
+        // Camera apps frequently reuse "image.jpg" for consecutive shots.
+        if(captured) photo.name='拍照 '+String(++shot).padStart(2,'0')
+        loaded.push(photo)
+      }
       catch { failed.push(file?.name || '範例') }
     }
     if(loaded.length) {
@@ -275,17 +282,21 @@ function load(files){
       }
       photos.push(...loaded)
       select(loaded[0])
+      if(mobile.matches) window.scrollTo(0,0)
     } else if(!current) select()
-    if(failed.length) notify('無法讀取 '+failed.length+' 張照片。請使用清晰的 JPG、PNG 或 WebP。')
+    if(failed.length) notify(captured?'無法讀取相機照片，請重拍或從相簿選取 JPG。':'無法讀取 '+failed.length+' 張照片。請使用清晰的 JPG、PNG 或 WebP。')
   }).catch(()=>notify('無法完成分析，請重新加入照片。')).finally(()=>{
     if(--pending===0) setBusy(false)
   })
 }
-$('files').onchange=e=>{
-  const files=[...e.target.files]
-  e.target.value=''
-  if(files.length) load(files)
+for(const id of ['camera','files']) {
+  $(id).onchange=e=>{
+    const files=[...e.target.files]
+    e.target.value=''
+    if(files.length) load(files,id==='camera')
+  }
 }
+for(const id of ['takePhoto','startCamera']) $(id).onclick=()=>$('camera').click()
 for(const id of ['open','choose']) $(id).onclick=()=>$('files').click()
 $('removePhoto').onclick=()=>{
   if(!current) return
@@ -337,4 +348,4 @@ document.addEventListener('paste',e=>{
   if(e.clipboardData.files.length) load([...e.clipboardData.files])
 })
 select()
-load([null])
+if(!mobile.matches) load([null])
