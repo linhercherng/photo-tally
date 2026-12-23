@@ -291,8 +291,12 @@ function detect(image) {
     const peers=references.filter(q=>Math.abs(q.r-p.r)<.16*p.r && diff(q.rgb,rgb)<46 &&
       Math.abs((q.rgb[0]-q.rgb[2])-(rgb[0]-rgb[2]))<18)
     if (peers.length<3) return false
-    return p.score>=.59 && p.votes>=11 || peers.length>=6 && p.r>.75*radius &&
-      Math.abs(p.r-median(peers.map(q=>q.r)))<.10*p.r
+    if (p.score>=.59 && p.votes>=11) return true
+    if (peers.length<6 || p.r<=.75*radius) return false
+    // A partial outline can underestimate the radius. Use the reference
+    // scale for this tolerance so shrinkage does not tighten it again.
+    const reference=median(peers.map(q=>q.r))
+    return Math.abs(p.r-reference)<.11*reference
   })
   const free=circles.filter(c=>pairs.every(p=>clearOfBody(c,p)))
   const rounds=distinct(free.map(p=>({...p,score:p.score+.008*Math.min(26,p.votes)})))
