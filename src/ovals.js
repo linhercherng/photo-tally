@@ -91,7 +91,7 @@ function detectOvals(image, colour, badges=[]) {
     return mask
   }
 
-  // A disc on an existing report can hide the entire centre of a dark
+  // A disc on an existing report can hide the entire centre of an
   // object. Use it as a seed only if the surrounding colour agrees.
   function coveredPeaks(mask) {
     const hints=[]
@@ -102,7 +102,7 @@ function detectOvals(image, colour, badges=[]) {
         const a=Math.round(x+r*Math.cos(angle)*1.35), b=Math.round(y+r*Math.sin(angle)*1.35)
         if(a>=0 && a<w && b>=0 && b<h) hits+=mask[b*w+a]
       }
-      if(hits<9) continue
+      if(hits<=12) continue
       hints.push({x:Math.round(x),y:Math.round(y),r:r*2})
       for(let b=Math.max(0,Math.floor(y-r*1.23));b<=Math.min(h-1,y+r*1.23);b++) {
         for(let a=Math.max(0,Math.floor(x-r*1.23));a<=Math.min(w-1,x+r*1.23);a++) {
@@ -384,7 +384,7 @@ function detectOvals(image, colour, badges=[]) {
     if(group.count<Math.max(3*Math.PI*minimum**2,n*.005)) continue
     const label=name+'色橢圓物'
     const mask=maskFor(group,level,channel)
-    const hints=muted ? coveredPeaks(mask) : []
+    const hints=coveredPeaks(mask)
     const peaks=distancePeaks(mask,muted ? 1.6 : 1.47,minimum)
     if(probe) {
       const cores=smallCores(level,channel,peaks)

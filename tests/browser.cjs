@@ -116,10 +116,16 @@ async function checkCamera(browser) {
     const file=await new Promise(done=>canvas.toBlob(done,'image/jpeg',.72))
     const photo=await Photos.read(file)
     URL.revokeObjectURL(photo.url)
-    return {report:photo.report,height:photo.height,count:photo.marks.length}
+    return {report:photo.report,height:photo.height,count:photo.marks.length,marks:photo.marks}
   })
   assert.ok(resized.report && Math.abs(resized.height-810*480/1226)<2,'exclude the reduced legend')
   assert.equal(resized.count,8,'resizing an old report must not introduce duplicates')
+  for(let i=0;i<8;i++) {
+    const x=(430+114*(i%4))*480/1226, y=(365+76*Math.floor(i/4))*480/1226
+    const near=resized.marks.filter(p=>Math.hypot(p.x-x,p.y-y)<12)
+    assert.equal(near.length,1,'one marker per oval in the resized report')
+    assert.equal(near[0].label,'紅色橢圓物')
+  }
   const roundTrip=await page.evaluate(async()=>{
     const canvas=document.createElement('canvas')
     canvas.width=800
@@ -230,12 +236,15 @@ async function checkCompressed(browser) {
         }
         c.restore()
       }
-      for(const scale of (kind==='oval' ? [.2,.5,.75] : [.5,.75])){
+      const variants=[[.5,.55],[.75,.55]]
+      if(kind==='oval') variants.push([.2,.55])
+      if(tablet) variants.push([.5,.40],[.5,.25])
+      for(const [scale,quality] of variants){
         const reduced=document.createElement('canvas')
         reduced.width=960*scale
         reduced.height=760*scale
         reduced.getContext('2d').drawImage(canvas,0,0,reduced.width,reduced.height)
-        const blob=await new Promise(done=>reduced.toBlob(done,'image/jpeg',.55))
+        const blob=await new Promise(done=>reduced.toBlob(done,'image/jpeg',quality))
         const photo=await Photos.read(blob)
         let exportWidth
         if(scale<.5) {
@@ -244,18 +253,19 @@ async function checkCompressed(browser) {
           exportWidth=bitmap.width
           bitmap.close()
         }
-        cases.push({kind,scale,expected,marks:photo.marks,exportWidth})
+        cases.push({kind,scale,quality,expected,marks:photo.marks,exportWidth})
         URL.revokeObjectURL(photo.url)
       }
     }
     return cases
   })
-  for(const {kind,scale,expected,marks,exportWidth} of cases){
-    assert.equal(marks.length,expected.length,kind+' at scale '+scale)
+  for(const {kind,scale,quality,expected,marks,exportWidth} of cases){
+    const context=kind+' at scale '+scale+' JPEG '+quality
+    assert.equal(marks.length,expected.length,context)
     if(scale<.5) assert.ok(exportWidth>480,'enlarge tiny photos before drawing the numbers')
     for(const [x,y] of expected) {
       const near=marks.filter(p=>Math.hypot(x-p.x/scale,y-p.y/scale)<18)
-      assert.equal(near.length,1,kind+' at '+[x,y]+' scale '+scale)
+      assert.equal(near.length,1,context+' at '+[x,y])
       assert.ok(near[0].label.includes({oval:'橢圓物',capsule:'膠囊',tablet:'圓錠'}[kind]))
     }
   }

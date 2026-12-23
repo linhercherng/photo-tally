@@ -329,33 +329,58 @@ function detect(image) {
   // white tablets. Recheck the common radius without requiring a sharp
   // accumulator peak. Only a consistent, well-supported group can do this.
   function recoverTablets() {
-    if(tablets.length<8 || radius>26) return
+    const minimum=6
+    if(tablets.length<minimum || radius>26) return
     const peers=references.filter(p=>Math.abs(p.r-radius)<.13*radius && Math.min(...p.rgb)>130)
-    if(peers.length<8) return
+    if(peers.length<minimum) return
     const rgb=[0,1,2].map(k=>median(peers.map(p=>p.rgb[k])))
-    const matches=c=>diff(c,rgb)<48 && Math.abs(c[0]-c[2]-rgb[0]+rgb[2])<16
+    const tintError=c=>Math.abs(c[0]-c[2]-rgb[0]+rgb[2])
+    const matches=c=>diff(c,rgb)<48 && tintError(c)<16
     const group=peers.filter(p=>matches(p.rgb))
-    if(group.length<8) return
+    if(group.length<minimum) return
     const r=median(group.map(p=>p.r))
-    function contrast({x,y,r}) {
-      let sum=0
+    // Check luminance close to the edge, but sample chroma farther apart
+    // because JPEG subsampling smears colour beyond the outline.
+    const pixelTint=i=>data[4*i]-data[4*i+2]
+    function edge({x,y,r}) {
+      let count=0, sum=0, colourStep=0, low=255, high=0, rise=0, drift=0
       for(const [u,v] of normals) {
-        const inner=gray[Math.round(y+.82*r*v)*w+Math.round(x+.82*r*u)]
-        const outer=gray[Math.round(y+1.14*r*v)*w+Math.round(x+1.14*r*u)]
-        sum+=Math.max(-1,Math.min(1,(inner-outer)/6))
+        // Near a frame edge use only complete rays, without wrapping rows.
+        const endX=x+1.47*r*u, endY=y+1.47*r*v
+        if(endX<0 || endY<0 || endX>w-1 || endY>h-1) continue
+        count++
+        const at=t=>Math.round(y+t*r*v)*w+Math.round(x+t*r*u)
+        const step=gray[at(.82)]-gray[at(1.14)]
+        sum+=Math.max(-1,Math.min(1,step/6))
+        const inner=at(.68), outer=at(1.22)
+        colourStep+=pixelTint(inner)-pixelTint(outer)
+        rise+=Math.abs(gray[inner]-gray[outer])
+        drift+=Math.abs(gray[outer]-gray[at(1.47)])
+        low=Math.min(low,gray[outer])
+        high=Math.max(high,gray[outer])
       }
-      return sum/N
+      // A real edge usually settles again just outside the tablet.
+      if(count<N/2) return {contrast:0,range:255}
+      const tone=rgb[0]-rgb[2], shift=Math.sign(tone)*colourStep/count
+      return {contrast:sum/count, range:high-low, rise:rise/count, stable:drift<.48*rise,
+        shift, coloured:Math.abs(tone)>15 && shift>3}
     }
-    const typical=median(group.map(contrast))
+    const bright=median(group.map(p=>edge(p).contrast))>.48
     // A bright plate rim can enclose a dark, circular-looking gap. Discard
     // weak arcs with inverted contrast only within this one size/colour.
-    const inverted=p=>typical>.48 && contrast(p)<-.38
+    const tentative=[]
     for(let i=rounds.length-1;i>=0;i--) {
       const p=rounds[i]
-      if(p.score<.84 && Math.abs(p.r-r)<.22*r && matches(p.one) && inverted(p))
-        rounds.splice(i,1)
+      if(!bright || p.score>=.84 || Math.abs(p.r-r)>=.28*r) continue
+      const profile=edge(p)
+      if(matches(p.one) && profile.contrast<-.38) rounds.splice(i,1)
+      else if(profile.contrast<.3 && profile.shift<0 && tintError(p.one)>=8 && diff(p.one,rgb)<48) {
+        // A shadow with the opposite colour transition can offset the
+        // centre. Only replace it if the search finds a better outline.
+        tentative.push(...rounds.splice(i,1))
+      }
     }
-    const gap=Math.round(r*1.63)
+    const gap=Math.round(r*1.51)
     const used=new Uint8Array(size)
     for(const p of [...rounds,...pairs]) {
       const x=Math.round(p.x), y=Math.round(p.y)
@@ -367,6 +392,7 @@ function detect(image) {
     }
     const margin=Math.ceil(1.28*r)+2, step=Math.max(2,Math.round(r*.16))
     const recovered=[]
+    const overlapsRound=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y)<.82*(p.r+q.r)
     for(let y=margin;y<h-margin;y+=step) for(let x=margin;x<w-margin;x+=step) {
       const i=y*w+x
       if(used[i] || Math.abs(gray[i]-rgb[1])>35) continue
@@ -375,21 +401,33 @@ function detect(image) {
         const [u,v]=normals[k]
         coarse+=support(x+r*u,y+r*v,u,v,3)
       }
-      if(coarse<5.4 || !matches(sample(x,y,r))) continue
+      if(coarse<4.9 || !matches(sample(x,y,r))) continue
       let best=null
       for(let a=x-1;a<=x+1;a++) for(let b=y-1;b<=y+1;b++) {
         for(const rad of [r-1,r,r+1]) {
           let score=0
           for(const [u,v] of normals) score+=support(a+rad*u,b+rad*v,u,v,Math.max(2,Math.round(rad*.105)))
           score/=N
-          if(score>.53 && (!best || score>best.score)) best={x:a,y:b,r:rad,score}
+          if(score>.44 && (!best || score>best.score)) best={x:a,y:b,r:rad,score}
         }
       }
-      if(!best || inverted(best)) continue
-      if(best.score<.615 && !(best.score>.54 && typical>.48 && contrast(best)>.45)) continue
+      if(!best) continue
+      // Reject plate rims crossing a dark background. For weak arcs look
+      // for the same colour transition or shadow as the reference tablets.
+      const profile=edge(best)
+      if(profile.range>90 || (bright && profile.contrast<-.34)) continue
+      if(best.score<=.49) {
+        if(!bright || profile.contrast<=.3 || !profile.stable || profile.rise<4.8 || profile.range>=40) continue
+      } else if(best.score<.60) {
+        const colourEdge=profile.coloured && best.score>.54
+        const shadow=bright && (profile.contrast>.38 || (profile.contrast>.18 && best.score>.56))
+        const cleanEdge=best.score>.56 && profile.shift>.5 && profile.stable
+        if(!colourEdge && !shadow && !cleanEdge) continue
+      }
       const one=sample(best.x,best.y,r)
       if(!pairs.every(p=>clearOfBody(best,p)) || rounds.some(p=>Math.hypot(p.x-best.x,p.y-best.y)<.82*(p.r+r))) continue
-      recovered.push({...best,one})
+      if(tentative.some(p=>p.score>=best.score && overlapsRound(p,best))) continue
+      recovered.push({...best,one,profile})
     }
     // Compare weak outlines with the nearest tablets, including faint ones
     // on the same shaded part of the tray. Gaps often have a different tint.
@@ -397,15 +435,25 @@ function detect(image) {
     const local=[...rounds,...additions].filter(p=>Math.abs(p.r-r)<.2*r && matches(p.one))
     function nearby(p) {
       const close=local.filter(q=>p!==q && Math.hypot(q.x-p.x,q.y-p.y)<4.8*r)
-      if(!close.length) return false
+      const profile=p.profile || edge(p)
+      // An isolated tablet needs independent edge evidence.
+      if(!close.length) return matches(p.one) && bright && profile.contrast>.43 &&
+        profile.range<=90 && (p.score>.57 || (profile.stable && profile.rise>5))
       const tint=median(close.map(q=>q.one[0]-q.one[2]))
-      return Math.abs(p.one[0]-p.one[2]-tint)<9
+      const delta=Math.abs(p.one[0]-p.one[2]-tint)
+      if(p.score<=.49) return delta<=1
+      if(profile.coloured) return delta<14
+      if((p.score>.6 && profile.shift>=1) || (p.score>.55 && profile.range>40 && profile.contrast>.4)) return delta<11
+      return delta<(p.score<.6 ? 7 : 8)
     }
     for(let i=rounds.length-1;i>=0;i--) {
       const p=rounds[i]
       if(p.score<.69 && local.includes(p) && !nearby(p)) rounds.splice(i,1)
     }
-    rounds.push(...additions.filter(p=>p.score>=.65 || nearby(p)))
+    rounds.push(...additions.filter(p=>p.score>=.7 || nearby(p)))
+    for(const p of tentative) {
+      if(!rounds.some(q=>overlapsRound(q,p))) rounds.push(p)
+    }
   }
   recoverTablets()
 
@@ -427,19 +475,38 @@ function detect(image) {
     return b>g+range*.3 ? '粉' : '紅'
   }
 
-  function capsuleName(p) {
+  function capsuleLabel(p) {
     const a=colour(p.one), b=colour(p.two)
     if(a!==b) return [a,b].sort().join('／')+'膠囊'
     return (p.contrast>85?'深淺':'')+a+'色膠囊'
   }
+  function capsuleName(p) {
+    // A small colour shift at a rounded end can create a spurious new
+    // category. Require several peers matching both halves in either order.
+    const peers=retained.filter(q=>p!==q && Math.abs(q.r-p.r)<.16*p.r && (
+      (diff(p.one,q.one)<34 && diff(p.two,q.two)<34) ||
+      (diff(p.one,q.two)<34 && diff(p.two,q.one)<34)))
+    if(peers.length>=3) {
+      const name=capsuleLabel(peers[0])
+      if(peers.every(q=>capsuleLabel(q)===name)) return name
+    }
+    return capsuleLabel(p)
+  }
   // Merge isolated slight white-balance shifts with a large majority.
   const neutral=rounds.filter(p=>['米白','白'].includes(colour(p.one)))
-  const warm=neutral.filter(p=>colour(p.one)==='米白').length
-  const creamSize=median(neutral.filter(p=>colour(p.one)==='米白').map(p=>p.r))
-  const whiteSize=median(neutral.filter(p=>colour(p.one)==='白').map(p=>p.r))
-  const different=creamSize>1.16*whiteSize || whiteSize>1.16*creamSize
+  const cream=neutral.filter(p=>colour(p.one)==='米白').map(p=>p.r)
+  const white=neutral.filter(p=>colour(p.one)==='白').map(p=>p.r)
+  const warm=cream.length, creamSize=median(cream), whiteSize=median(white)
+  // For a rare colour a single noisy radius can skew the median. Trust
+  // a separate size class only when the measured ranges are disjoint.
+  const different=cream.length && white.length && (Math.min(warm,white.length)<3
+    ? Math.min(...cream)>1.16*Math.max(...white) || Math.min(...white)>1.16*Math.max(...cream)
+    : creamSize>1.16*whiteSize || whiteSize>1.16*creamSize)
   function tabletName(p) {
     let name=colour(p.one)
+    // Chroma quantisation can nudge a beige tablet across the pink boundary.
+    if(name==='粉' && warm>=6 && warm>neutral.length*.75 && p.one[1]-p.one[2]>=9 &&
+       Math.abs(p.r-creamSize)<.16*creamSize) name='米白'
     if ((name==='白' || name==='米白') && neutral.length>=3) {
       if (different) name=Math.abs(p.r-creamSize)<Math.abs(p.r-whiteSize)?'米白':'白'
       else if (warm>neutral.length*.75) name='米白'
