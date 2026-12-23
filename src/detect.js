@@ -1,0 +1,348 @@
+// All geometry is in analysis pixels. The same implementation runs in a
+// browser worker and in Node, with no model downloads or image uploads.
+function detect(image) {
+  'use strict'
+  const { width: w, height: h, data } = image
+  if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 ||
+      data?.length !== w*h*4) throw new Error('影像格式錯誤')
+  const size = w*h
+  const span = Math.min(w,h)
+  const rMin = Math.max(7, Math.round(span*0.014))
+  const rMax = Math.min(68, Math.round(span*0.13))
+  const gray = new Float32Array(size)
+  const dx = new Float32Array(size)
+  const dy = new Float32Array(size)
+  const mag = new Float32Array(size)
+
+  // Smoothing before the gradient keeps faint white-on-white boundaries
+  // while reducing sensor noise and small printed characters.
+  function gradients() {
+    for (let i=0; i<size; i++) {
+      gray[i] = (data[4*i]+2*data[4*i+1]+data[4*i+2])/4
+    }
+    for (let i=2; i<size-2; i++) {
+      dx[i] = (gray[i-2]+4*gray[i-1]+6*gray[i]+4*gray[i+1]+gray[i+2])/16
+    }
+    for (let i=2*w; i<size-2*w; i++) {
+      gray[i] = (dx[i-2*w]+4*dx[i-w]+6*dx[i]+4*dx[i+w]+dx[i+2*w])/16
+    }
+    for (let i=3*w; i<size-3*w; i++) {
+      const u = dx[i] = gray[i+1]-gray[i-1]
+      const v = dy[i] = gray[i+w]-gray[i-w]
+      mag[i] = Math.sqrt(u*u+v*v)
+    }
+  }
+
+  // Each edge maximum votes in both directions. Reversing lighting or
+  // putting a tablet on a darker tray should not reverse the decision.
+  function seeds() {
+    const edges = []
+    for (let y=4; y<h-4; y++) {
+      for (let x=4; x<w-4; x++) {
+        const i = y*w+x, m = mag[i]
+        if (m<0.85) continue
+        const step = Math.abs(dx[i])>Math.abs(dy[i]) ? 1 : w
+        if (mag[i-step]>m || mag[i+step]>=m) continue
+        edges.push(x/2, y/2, dx[i]/m/2, dy[i]/m/2)
+      }
+    }
+    const cols = Math.ceil(w/2), rows = Math.ceil(h/2)
+    const bins = new Uint16Array(cols*rows)
+    const smooth = new Uint16Array(cols*rows)
+    const points = []
+    for (let r=rMin; r<=rMax; r+=2) {
+      bins.fill(0)
+      for(let k=0; k<edges.length; k+=4) {
+        const x=edges[k], y=edges[k+1], u=r*edges[k+2], v=r*edges[k+3]
+        if (x+u>=0 && x+u<cols) bins[Math.round(y+v)*cols+Math.round(x+u)]++
+        if (x-u>=0 && x-u<cols) bins[Math.round(y-v)*cols+Math.round(x-u)]++
+      }
+      for(let i=cols+1; i<bins.length-cols-1; i++) {
+        smooth[i]=bins[i]+bins[i-1]+bins[i+1]+
+          bins[i-cols]+bins[i-cols-1]+bins[i-cols+1]+
+          bins[i+cols]+bins[i+cols-1]+bins[i+cols+1]
+      }
+      const pad = Math.ceil(r/2)+1
+      for(let y=pad; y<rows-pad; y++) {
+        for(let x=pad; x<cols-pad; x++) {
+          const i=y*cols+x, n=smooth[i]
+          if(n<Math.max(8,r*.39) || n<=smooth[i-1] || n<smooth[i+1] ||
+            n<=smooth[i-cols] || n<smooth[i+cols] || n<=smooth[i-cols-1] ||
+            n<=smooth[i-cols+1] || n<smooth[i+cols-1] || n<smooth[i+cols+1]) continue
+          points.push({x:x*2,y:y*2,r,votes:n/Math.sqrt(r)})
+        }
+      }
+    }
+    points.sort((a,b)=>b.votes-a.votes)
+    const keep=[]
+    const seen=Array.from({length:4},()=>new Uint8Array(size))
+    for(const p of points) {
+      const mask=seen[Math.max(0,Math.min(3, Math.floor(Math.log2(p.r/10))))]
+      if(mask[p.y*w+p.x]) continue
+      keep.push(p)
+      if(keep.length>=2400) break
+      const d=Math.max(6, Math.round(p.r*0.32))
+      for(let j=p.y-d;j<=p.y+d;j++) mask.fill(1,j*w+p.x-d,j*w+p.x+d+1)
+    }
+    return keep
+  }
+
+  // Compare a contour's normal with nearby gradients. Only the strongest
+  // aligned edge along each normal counts, regardless of edge thickness.
+  const N=48
+  const normals=Array.from({length:N},(_,k)=>[Math.cos(2*Math.PI*k/N),Math.sin(2*Math.PI*k/N)])
+  let offset=0
+  function support(x,y,u,v,range) {
+    let best=0
+    offset=0
+    for(let d=-range;d<=range;d++) {
+      const i=Math.round(y+v*d)*w+Math.round(x+u*d)
+      const m=mag[i]
+      if(!(m>0.6)) continue
+      const cos=Math.abs(dx[i]*u+dy[i]*v)/m
+      const strength=Math.min(1, m*.27+.32)
+      const value=(cos-.91)/.09 * strength * (1-.62*d*d/(range*range))
+      if(value>best) { best=value; offset=d }
+    }
+    return best
+  }
+  function refine(p) {
+    let {x,y,r}=p
+    let score=0
+    const arcs=[]
+    for(let round=0; round<3; round++) {
+      const range=Math.min(5, Math.max(2,Math.round(r*.105)))+(round===0?2:0)
+      let sx=0, sy=0, sr=0, weight=0
+      for(let k=0;k<N;k++) {
+        const [u,v]=normals[k]
+        const s=support(x+r*u,y+r*v,u,v,range)
+        sx+=s*offset*u
+        sy+=s*offset*v
+        sr+=s*offset
+        weight+=s
+        arcs[k]=s
+      }
+      score=weight/N
+      if(score<.18) return null
+      if(round<2) {
+        x+=1.6*sx/weight
+        y+=1.6*sy/weight
+        r+=sr/weight
+      }
+    }
+    return {x,y,r,score,arcs,votes:p.votes}
+  }
+  function clearOfBody(point, capsule) {
+    const x=point.x-capsule.x, y=point.y-capsule.y
+    const half=capsule.dist/2
+    const d=Math.min(half,Math.max(-half,x*capsule.u+y*capsule.v))
+    return Math.hypot(x-d*capsule.u,y-d*capsule.v)>.74*(capsule.r+point.r)
+  }
+  function distinct(candidates, elongated=false) {
+    const result=[]
+    for (const p of candidates.sort((a,b)=>b.score-a.score)) {
+      const separate=result.every(q=>elongated
+        ? clearOfBody(p,q) && clearOfBody(q,p)
+        : (q.x-p.x)**2+(q.y-p.y)**2 > ((p.r+q.r)*.77)**2)
+      if (separate) result.push(p)
+    }
+    return result
+  }
+
+  function sample(x,y,r) {
+    const rgb=[0,0,0]
+    for(let j=-2;j<=2;j++) {
+      for(let i=-2;i<=2;i++) {
+        const index=(Math.round(y+j*.17*r)*w+Math.round(x+i*.17*r))*4
+        for(let c=0;c<3;c++) rgb[c]+=data[index+c]/25
+      }
+    }
+    return rgb.map(Math.round)
+  }
+  function diff(a,b) {
+    return Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])
+  }
+  function capsules(ends) {
+    const candidates=[]
+    for(let i=0; i<ends.length; i++) {
+      const a=ends[i]
+      for(let j=0; j<i; j++) {
+        const b=ends[j]
+        const r=(a.r+b.r)/2
+        if (Math.abs(a.r-b.r) > .31*r) continue
+        const xx=b.x-a.x, yy=b.y-a.y
+        const dist=Math.sqrt(xx*xx+yy*yy)
+        if (dist<2.05*r || dist>4.9*r) continue
+        const u=xx/dist, v=yy/dist
+        let first=0, last=0
+        for(let k=0; k<N; k++) {
+          const dot=u*normals[k][0]+v*normals[k][1]
+          if(dot<0) first+=a.arcs[k]
+          else last+=b.arcs[k]
+        }
+        first/=N/2
+        last/=N/2
+        if (Math.min(first,last)<.37) continue
+        const range=Math.max(3,Math.round(.17*r))
+        let left=0,right=0
+        for(let k=0; k<24; k++) {
+          const f=(k+.5)/24, radius=a.r+(b.r-a.r)*f
+          const x=a.x+xx*f, y=a.y+yy*f
+          left+=support(x-v*radius,y+u*radius,-v,u,range)
+          right+=support(x+v*radius,y-u*radius,v,-u,range)
+        }
+        left/=24
+        right/=24
+        const score=(first+last+left+right)/4
+        if (score<.62) continue
+        const x=(a.x+b.x)/2, y=(a.y+b.y)/2
+        const one=sample(a.x,a.y,r)
+        const two=sample(b.x,b.y,r)
+        const contrast=diff(one,two)
+        const seam=diff(sample(x-.67*r*u,y-.67*r*v,r),one)+
+          diff(sample(x+.67*r*u,y+.67*r*v,r),two)
+        const votes=(a.votes+b.votes)/2
+        const quality=score-.08*Math.abs(dist/r-3.8)+Math.min(16,votes)*.012+
+          Math.min(120,contrast)*.0009-Math.min(160,seam)*.001
+        const closure=Math.max(a.score,b.score)
+        candidates.push({x,y,r,score,u,v,dist,quality,one,two,seam,contrast,closure})
+      }
+    }
+    return candidates
+  }
+
+  gradients()
+  const proposals=seeds()
+  const ends=proposals.map(refine).filter(Boolean)
+  const caps=capsules(ends.filter(p=>p.score>.36))
+
+  function median(arr) {
+    arr.sort((a,b)=>a-b)
+    return arr[Math.floor(arr.length/2)]
+  }
+  // A pair with two complete circles is more likely adjacent tablets.
+  // Learn the common scale from strong shapes, then rescue weak neighbours.
+  const viable=caps.filter(p=>p.closure<.76 && p.score>=.65 &&
+    (p.contrast>52 || (p.score>.82 && p.closure<.68 && p.seam<42)))
+  const reliable=distinct(viable.filter(p=>p.quality>.96))
+  const length=reliable.length>=3 ? median(reliable.map(p=>p.dist+2*p.r)) : 0
+  const pairs=distinct(viable.map(p=>{
+    const relative=length ? Math.abs((p.dist+2*p.r)/length-1) : 1
+    return {...p,score:p.quality+Math.max(0,.145-.52*relative)}
+  }).filter(p=>p.score>=.91),true)
+  // When adjacent sides disappear, use the two colours and dimensions
+  // learned from intact capsules. Start at a rounded end, then verify both
+  // interiors and reject any hypothesis that crosses an existing body.
+  function recover(group) {
+    if (group.length<3) return []
+    const r=median(group.map(p=>p.r))
+    const dist=median(group.map(p=>p.dist))
+    const palette=group.map(p=>[p.one,p.two].sort((a,b)=>a[0]+a[1]+a[2]-b[0]-b[1]-b[2]))
+    const colours=[0,1].map(n=>[0,1,2].map(c=>median(palette.map(pair=>pair[n][c]))))
+    if (diff(...colours)<90) return []
+    const candidates=[]
+    const clear=p=>pairs.every(q=>clearOfBody(p,q))
+    for(const end of ends) {
+      if(end.votes<8 || Math.abs(end.r-r)>.55*r || !clear(end)) continue
+      const one=sample(end.x,end.y,r)
+      const index=diff(one,colours[0])<diff(one,colours[1])?0:1
+      if(diff(one,colours[index])>58) continue
+      for(const [u,v] of normals) {
+        const ex=end.x+dist*u, ey=end.y+dist*v
+        if(ex<r || ey<r || ex>=w-r || ey>=h-r) continue
+        const x=(end.x+ex)/2, y=(end.y+ey)/2
+        if(!clear({x,y,r}) || !clear({x:ex,y:ey,r})) continue
+        const two=sample(ex,ey,r)
+        if(diff(two,colours[1-index])>58) continue
+        let fit=0
+        for(const side of [-1,1]) {
+          const target=colours[side<0?index:1-index]
+          for(const position of [.15,.32,.5,.62]) {
+            const t=dist*side*position
+            for(const d of [-.56,0,.56]) {
+              const j=4*(Math.round(y+t*v+d*r*u)*w+Math.round(x+t*u-d*r*v))
+              const err=Math.hypot(data[j]-target[0],data[j+1]-target[1],data[j+2]-target[2])
+              if(err<75) fit+=1-err/190
+            }
+          }
+        }
+        if(fit<=15) continue
+        let arc=0
+        for(const [nx,ny] of normals) {
+          const far=nx*u+ny*v>0
+          const ax=(far?ex:end.x)+r*nx, ay=(far?ey:end.y)+r*ny
+          arc+=support(ax,ay,nx,ny,Math.ceil(r*.25))
+        }
+        arc/=N
+        if(arc>.34) candidates.push({x,y,r,u,v,dist,one,two,contrast:diff(one,two),
+          score:fit/24+arc*.45, quality:0})
+      }
+    }
+    return distinct(candidates,true)
+  }
+  pairs.push(...recover(pairs.filter(p=>p.contrast>90)))
+  const tablets=distinct(ends.filter(p=>p.score>=.75 && p.votes>=13))
+  const radius=median(tablets.map(p=>p.r))
+  const references=tablets.map(p=>({...p,rgb:sample(p.x,p.y,p.r)}))
+  const circles=ends.filter(p=>{
+    if(p.score<.535 || p.votes<9) return false
+    if(p.score>=.76 && p.votes>=12.5 && (tablets.length<4 || p.r>=radius*.61 || p.score>.9)) return true
+    const rgb=sample(p.x,p.y,p.r)
+    const peers=references.filter(q=>Math.abs(q.r-p.r)<.16*p.r && diff(q.rgb,rgb)<46 &&
+      Math.abs((q.rgb[0]-q.rgb[2])-(rgb[0]-rgb[2]))<18)
+    if (peers.length<3) return false
+    return p.score>=.59 && p.votes>=11 || peers.length>=6 && p.r>.75*radius &&
+      Math.abs(p.r-median(peers.map(q=>q.r)))<.10*p.r
+  })
+  const free=circles.filter(c=>pairs.every(p=>clearOfBody(c,p)))
+  const rounds=distinct(free.map(p=>({...p,score:p.score+.008*Math.min(26,p.votes)})))
+    .map(p=>({...p,one:sample(p.x,p.y,p.r)}))
+
+  // Group by visible appearance only. Do not infer medicine identity.
+  function colour([r,g,b]) {
+    const max=Math.max(r,g,b), range=max-Math.min(r,g,b)
+    if(max<65) return '黑'
+    if (range<40 && max>145) {
+      if (b-r>=11 || g-r>=13) return '淺藍'
+      if (r-b>=17 && g-b>=11) return '米白'
+      if (r-g>=15) return '粉'
+      return '白'
+    }
+    if(range<17) return '灰'
+    if(g===max) return b>g-10 && r<g-35 ? '青' : '綠'
+    if(b===max) return r>g+12 ? '紫' : '藍'
+    if(g>r-range*.25) return '黃'
+    if(g>b+range*.35) return '橙'
+    return b>g+range*.3 ? '粉' : '紅'
+  }
+
+  function capsuleName(p) {
+    const a=colour(p.one), b=colour(p.two)
+    if(a!==b) return [a,b].sort().join('／')+'膠囊'
+    return (p.contrast>85?'深淺':'')+a+'色膠囊'
+  }
+  // Merge isolated slight white-balance shifts with a large majority.
+  const neutral=rounds.filter(p=>['米白','白'].includes(colour(p.one)))
+  const warm=neutral.filter(p=>colour(p.one)==='米白').length
+  const creamSize=median(neutral.filter(p=>colour(p.one)==='米白').map(p=>p.r))
+  const whiteSize=median(neutral.filter(p=>colour(p.one)==='白').map(p=>p.r))
+  const different=creamSize>1.16*whiteSize || whiteSize>1.16*creamSize
+  function tabletName(p) {
+    let name=colour(p.one)
+    if ((name==='白' || name==='米白') && neutral.length>=3) {
+      if (different) name=Math.abs(p.r-creamSize)<Math.abs(p.r-whiteSize)?'米白':'白'
+      else if (warm>neutral.length*.75) name='米白'
+      else if (warm<neutral.length*.25) name='白'
+    }
+    return name+'色圓錠'
+  }
+
+  function marker(p,label,uncertain) {
+    return {x:p.x,y:p.y,r:p.r,label,uncertain}
+  }
+  return [
+    ...pairs.map(p=>marker(p,capsuleName(p),p.quality<.96)),
+    ...rounds.map(p=>marker(p,tabletName(p),p.score<.87))
+  ].sort((a,b)=>a.y-b.y || a.x-b.x)
+}
+if (typeof module === 'object') module.exports = { detect }

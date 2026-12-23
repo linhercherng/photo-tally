@@ -1,0 +1,13 @@
+{
+  "name": "photo-tally",
+  "version": "1.0.0",
+  "private": true,
+  "description": "逐物點算 · 膠囊和藥錠離線點算工具",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "test:browser": "node tests/browser.cjs"
+  },
+  "devDependencies": {
+    "playwright": "1.64.1"
+  }
+}
