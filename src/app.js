@@ -251,17 +251,23 @@ $('markers').onclick=e=>{
     y:(e.clientY-box.top)*current.height/box.height})
 }
 
-let queue=Promise.resolve()
+let queue=Promise.resolve(), pending=0
+function setBusy(state) {
+  $('busy').hidden=!state
+  for (const panel of document.querySelectorAll('aside,.toolbar,.footbar,#frame,#empty,#strip')) {
+    panel.inert=state
+  }
+}
 function load(files){
+  pending++
+  setBusy(true)
   queue=queue.then(async()=>{
-    $('busy').hidden=false
     const loaded=[], failed=[]
     for(const [i,file] of files.entries()){
       $('busy').querySelector('span').textContent='正在點算 '+(i+1)+' / '+files.length
       try { loaded.push(await Photos.read(file)) }
       catch { failed.push(file?.name || '範例') }
     }
-    $('busy').hidden=true
     if(loaded.length) {
       if(photos[0]?.demo){
         URL.revokeObjectURL(photos[0].url)
@@ -271,6 +277,8 @@ function load(files){
       select(loaded[0])
     } else if(!current) select()
     if(failed.length) notify('無法讀取 '+failed.length+' 張照片。請使用清晰的 JPG、PNG 或 WebP。')
+  }).catch(()=>notify('無法完成分析，請重新加入照片。')).finally(()=>{
+    if(--pending===0) setBusy(false)
   })
 }
 $('files').onchange=e=>{
@@ -307,7 +315,7 @@ $('exportImage').onclick=async()=>{
   } catch {notify('無法匯出標記圖，請使用較小的照片再試。')}
 }
 document.addEventListener('keydown',e=>{
-  if(e.target.matches('input') || document.querySelector('dialog[open]')) return
+  if(pending || e.target.matches('input') || document.querySelector('dialog[open]')) return
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'&&current){
     e.preventDefault()
     change()

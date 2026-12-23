@@ -148,3 +148,4 @@ label{font-size:14px}
   #stage{height:clamp(274px,46dvh,470px)}
   input{font-size:16px}
 }
+aside[inert],.toolbar[inert],.footbar[inert],#strip[inert]{opacity:.55}

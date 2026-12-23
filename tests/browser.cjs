@@ -45,7 +45,18 @@ async function check() {
     const blue=[170,215,231],red=[235,108,99]
     const photo={name:'一號.png',mimeType:'image/png',buffer:png([[100,100,28,blue],
       [200,150,28,blue],[330,150,25,red]])}
+    // Capture the busy state on its first frame, before either worker can finish.
+    const busyState=page.waitForFunction(()=>{
+      if (document.getElementById('busy').hidden) return false
+      const blocked=selector=>{
+        const el=document.querySelector(selector)
+        return el.disabled || !!el.closest('[inert]')
+      }
+      return ['#exportCsv','#exportImage','#groups button','#removePhoto','.thumb'].map(blocked)
+    })
     await $('#files').setInputFiles([photo,{...photo,name:'二號.png'}])
+    assert.deepEqual(await (await busyState).jsonValue(),[true,true,true,true,true],
+      'previous results must not be exportable or editable during a new batch')
     await count(3)
     await page.waitForSelector('#strip .thumb:nth-of-type(2)')
     assert.equal(await $('#groups .group').count(),2)
