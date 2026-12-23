@@ -56,23 +56,29 @@ const Photos=(()=>{
     }
     const white=rgb=>rgb.every(v=>v>238)
     const size=w>=480?legendSize(w):w/40
-    const u=size*scale
-    let rows=0
-    while((6+2*rows)*u<height) {
-      const y=height-(2.35+2*rows)*u
-      const dot=pixel(1.43*u,y)
-      if(!keys.some(rgb=>rgb.every((v,i)=>Math.abs(v-dot[i])<45)) ||
-          !white(pixel(.5*u,y)) || !white(pixel(2*u,y))) break
-      rows++
-    }
+    // A resized export can have smaller legend text than a new export
+    // of equal width. Test both layouts, then locate the actual boundary.
+    const nativeRows=legendRows(size*scale)
+    const rows=nativeRows || legendRows(w*scale/40)
     if(!rows) return h
-    const top=height-(4+2*rows)*u
-    let ink=0
-    for(let x=0;x<width;x+=u/2) if(!white(pixel(x,top+.35*u))) return h
-    for(let y=top+.8*u;y<top+2.3*u;y++) {
-      for(let x=u;x<6*u;x++) if(pixel(x,y).every(v=>v<130)) ink++
+    function legendRows(u) {
+      let rows=0
+      while((6+2*rows)*u<height) {
+        const y=height-(2.35+2*rows)*u
+        const dot=pixel(1.43*u,y)
+        if(!keys.some(rgb=>rgb.every((v,i)=>Math.abs(v-dot[i])<45)) ||
+            !white(pixel(.5*u,y)) || !white(pixel(2*u,y))) break
+        rows++
+      }
+      if(!rows) return 0
+      const top=height-(4+2*rows)*u
+      let ink=0
+      for(let x=0;x<width;x+=u/2) if(!white(pixel(x,top+.35*u))) return 0
+      for(let y=top+.8*u;y<top+2.3*u;y++) {
+        for(let x=u;x<6*u;x++) if(pixel(x,y).every(v=>v<130)) ink++
+      }
+      return ink>u*u*.3 ? rows : 0
     }
-    if(ink<=u*u*.3) return h
     // An exact export uses integer font sizes. A phone can resize the
     // report after export, so check the white boundary for rounding drift.
     const original=h-(4+2*rows)*size
@@ -85,12 +91,12 @@ const Photos=(()=>{
       const blank=y=>{
         let light=0
         for(let j=y*width*4;j<(y+1)*width*4;j+=4)
-          if(Math.min(strip[j],strip[j+1],strip[j+2])>220) light++
+          if(Math.min(strip[j],strip[j+1],strip[j+2])>249) light++
         return light>.96*width
       }
       for(let y=1;y<lines;y++) if(blank(y) && !blank(y-1)) return start+y
     }
-    return Math.round(original)
+    return nativeRows ? Math.round(original) : scaled
   }
   async function read(file) {
     const demo=!file
@@ -105,17 +111,35 @@ const Photos=(()=>{
       await img.decode()
       const width=img.naturalWidth, height=photoHeight(img)
       const report=height!==img.naturalHeight
-      const ratio=Math.min(1,810/Math.min(width,height),1280/Math.max(width,height))
-      const reduced=canvas(Math.max(1,Math.round(width*ratio)),Math.max(1,Math.round(height*ratio)))
-      const ctx=reduced.getContext('2d')
-      ctx.fillStyle='white'
-      ctx.fillRect(0,0,reduced.width,reduced.height)
-      ctx.imageSmoothingQuality='high'
-      ctx.drawImage(img,0,0,width,height,0,0,reduced.width,reduced.height)
-      const pixels=ctx.getImageData(0,0,reduced.width,reduced.height)
-      const raw=await analyze({data:pixels.data,width:pixels.width,height:pixels.height,
-        reportKeys:report?keys:null})
-      const marks=raw.map(p=>({...p,x:p.x*width/reduced.width,y:p.y*height/reduced.height,r:p.r/ratio}))
+      const limit=Math.min(810/Math.min(width,height),1280/Math.max(width,height))
+      const reduced=canvas(1,1)
+      async function analyzeAt(ratio) {
+        reduced.width=Math.max(1,Math.round(width*ratio))
+        reduced.height=Math.max(1,Math.round(height*ratio))
+        const ctx=reduced.getContext('2d')
+        ctx.fillStyle='white'
+        ctx.fillRect(0,0,reduced.width,reduced.height)
+        ctx.imageSmoothingQuality=ratio>1?'low':'high'
+        ctx.drawImage(img,0,0,width,height,0,0,reduced.width,reduced.height)
+        const pixels=ctx.getImageData(0,0,reduced.width,reduced.height)
+        const raw=await analyze({data:pixels.data,width:pixels.width,height:pixels.height,
+          reportKeys:report?keys:null})
+        return raw.map(p=>({...p,x:p.x*width/reduced.width,y:p.y*height/reduced.height,r:p.r/ratio}))
+      }
+      let marks=await analyzeAt(Math.min(1,limit))
+      // Tiny capsule ends are easily quantized into the same gradient bin.
+      // Re-evaluate at finer spacing only for a repeated capsule group.
+      // Keep large tablets within the detector's radius range. Adopt a
+      // complete pass only if it retains the other confident objects.
+      if(limit>1.25 && marks.filter(p=>p.r<15 && p.label.endsWith('膠囊')).length>=3) {
+        const other=marks.filter(p=>!p.label.endsWith('膠囊') && !p.uncertain)
+        const scale=other.reduce((s,p)=>Math.min(s,62/p.r),Math.min(2,limit))
+        if(scale>1.25) {
+          const fine=await analyzeAt(scale)
+          if(fine.filter(p=>p.label.endsWith('膠囊')).length>=3 && other.every(p=>
+            fine.some(q=>q.label===p.label && Math.hypot(q.x-p.x,q.y-p.y)<p.r))) marks=fine
+        }
+      }
       // Keep only a small preview in the strip, even for 12 MP camera files.
       const scale=Math.min(1,192/Math.max(reduced.width,reduced.height))
       const thumb=canvas(Math.max(1,Math.round(reduced.width*scale)),Math.max(1,Math.round(reduced.height*scale)))

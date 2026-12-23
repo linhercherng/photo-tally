@@ -132,17 +132,28 @@ function detect(image) {
     }
     return {x,y,r,score,arcs,votes:p.votes}
   }
-  function clearOfBody(point, capsule) {
+  function clearOfBody(point, capsule, clearance=.74) {
     const x=point.x-capsule.x, y=point.y-capsule.y
     const half=capsule.dist/2
     const d=Math.min(half,Math.max(-half,x*capsule.u+y*capsule.v))
-    return Math.hypot(x-d*capsule.u,y-d*capsule.v)>.74*(capsule.r+point.r)
+    return Math.hypot(x-d*capsule.u,y-d*capsule.v)>clearance*(capsule.r+point.r)
+  }
+  // Two different midpoints can still claim the same rounded end. Check
+  // both caps as well as the body, including during neighbour recovery.
+  function separateCapsules(p,q) {
+    if(!clearOfBody(p,q) || !clearOfBody(q,p)) return false
+    for(const a of [-.5,.5]) for(const b of [-.5,.5]) {
+      const x=p.x+a*p.dist*p.u-q.x-b*q.dist*q.u
+      const y=p.y+a*p.dist*p.v-q.y-b*q.dist*q.v
+      if(x*x+y*y<(.61*(p.r+q.r))**2) return false
+    }
+    return true
   }
   function distinct(candidates, elongated=false) {
     const result=[]
     for (const p of candidates.sort((a,b)=>b.score-a.score)) {
       const separate=result.every(q=>elongated
-        ? clearOfBody(p,q) && clearOfBody(q,p)
+        ? separateCapsules(p,q)
         : (q.x-p.x)**2+(q.y-p.y)**2 > ((p.r+q.r)*.77)**2)
       if (separate) result.push(p)
     }
@@ -227,7 +238,12 @@ function detect(image) {
   const reliable=distinct(viable.filter(p=>p.quality>.96))
   const length=reliable.length>=3 ? median(reliable.map(p=>p.dist+2*p.r)) : 0
   const pairs=distinct(viable.map(p=>{
-    const relative=length ? Math.abs((p.dist+2*p.r)/length-1) : 1
+    // The size bonus should not promote a background patch paired with
+    // an unrelated capsule end. Both colours must match a strong pair.
+    const similar=length && reliable.some(q=>
+      (diff(q.one,p.one)<60 && diff(q.two,p.two)<60) ||
+      (diff(q.two,p.one)<60 && diff(q.one,p.two)<60))
+    const relative=similar ? Math.abs((p.dist+2*p.r)/length-1) : 1
     return {...p,score:p.quality+Math.max(0,.145-.52*relative)}
   }).filter(p=>p.score>=.91),true)
   // When adjacent sides disappear, use the two colours and dimensions
@@ -243,7 +259,7 @@ function detect(image) {
     const candidates=[]
     const clear=p=>pairs.every(q=>clearOfBody(p,q))
     for(const end of ends) {
-      if(end.votes<8 || Math.abs(end.r-r)>.55*r || !clear(end)) continue
+      if(end.votes<Math.min(8,1.9*Math.sqrt(r)) || Math.abs(end.r-r)>.55*r || !clear(end)) continue
       const one=sample(end.x,end.y,r)
       const index=diff(one,colours[0])<diff(one,colours[1])?0:1
       if(diff(one,colours[index])>58) continue
@@ -274,8 +290,15 @@ function detect(image) {
           arc+=support(ax,ay,nx,ny,Math.ceil(r*.25))
         }
         arc/=N
-        if(arc>.34) candidates.push({x,y,r,u,v,dist,one,two,contrast:diff(one,two),
-          score:fit/24+arc*.45, quality:0})
+        if(arc<=.34) continue
+        // Rank real side walls above a diagonal across touching capsules.
+        let sides=0
+        for(const sign of [-1,1]) for(let k=0;k<12;k++) {
+          const off=((k+.5)/12-.5)*dist
+          sides+=support(x+off*u-v*r*sign,y+off*v+u*r*sign,-v,u,Math.max(2,Math.round(.22*r)))
+        }
+        candidates.push({x,y,r,u,v,dist,one,two,contrast:diff(one,two),
+          score:fit/24+arc*.45+sides/24*.55, quality:0})
       }
     }
     return distinct(candidates,true)
@@ -301,6 +324,90 @@ function detect(image) {
   const free=circles.filter(c=>pairs.every(p=>clearOfBody(c,p)))
   const rounds=distinct(free.map(p=>({...p,score:p.score+.008*Math.min(26,p.votes)})))
     .map(p=>({...p,one:sample(p.x,p.y,p.r)}))
+
+  // JPEG blocking scatters gradient votes, especially on small, almost
+  // white tablets. Recheck the common radius without requiring a sharp
+  // accumulator peak. Only a consistent, well-supported group can do this.
+  function recoverTablets() {
+    if(tablets.length<8 || radius>26) return
+    const peers=references.filter(p=>Math.abs(p.r-radius)<.13*radius && Math.min(...p.rgb)>130)
+    if(peers.length<8) return
+    const rgb=[0,1,2].map(k=>median(peers.map(p=>p.rgb[k])))
+    const matches=c=>diff(c,rgb)<48 && Math.abs(c[0]-c[2]-rgb[0]+rgb[2])<16
+    const group=peers.filter(p=>matches(p.rgb))
+    if(group.length<8) return
+    const r=median(group.map(p=>p.r))
+    function contrast({x,y,r}) {
+      let sum=0
+      for(const [u,v] of normals) {
+        const inner=gray[Math.round(y+.82*r*v)*w+Math.round(x+.82*r*u)]
+        const outer=gray[Math.round(y+1.14*r*v)*w+Math.round(x+1.14*r*u)]
+        sum+=Math.max(-1,Math.min(1,(inner-outer)/6))
+      }
+      return sum/N
+    }
+    const typical=median(group.map(contrast))
+    // A bright plate rim can enclose a dark, circular-looking gap. Discard
+    // weak arcs with inverted contrast only within this one size/colour.
+    const inverted=p=>typical>.48 && contrast(p)<-.38
+    for(let i=rounds.length-1;i>=0;i--) {
+      const p=rounds[i]
+      if(p.score<.84 && Math.abs(p.r-r)<.22*r && matches(p.one) && inverted(p))
+        rounds.splice(i,1)
+    }
+    const gap=Math.round(r*1.63)
+    const used=new Uint8Array(size)
+    for(const p of [...rounds,...pairs]) {
+      const x=Math.round(p.x), y=Math.round(p.y)
+      for(let k=-gap;k<=gap;k++) {
+        if(y+k<0 || y+k>=h) continue
+        const d=Math.round(Math.sqrt(gap*gap-k*k)),line=(y+k)*w
+        used.fill(1,line+Math.max(0,x-d),line+Math.min(w,x+d+1))
+      }
+    }
+    const margin=Math.ceil(1.28*r)+2, step=Math.max(2,Math.round(r*.16))
+    const recovered=[]
+    for(let y=margin;y<h-margin;y+=step) for(let x=margin;x<w-margin;x+=step) {
+      const i=y*w+x
+      if(used[i] || Math.abs(gray[i]-rgb[1])>35) continue
+      let coarse=0
+      for(let k=0;k<N;k+=3) {
+        const [u,v]=normals[k]
+        coarse+=support(x+r*u,y+r*v,u,v,3)
+      }
+      if(coarse<5.4 || !matches(sample(x,y,r))) continue
+      let best=null
+      for(let a=x-1;a<=x+1;a++) for(let b=y-1;b<=y+1;b++) {
+        for(const rad of [r-1,r,r+1]) {
+          let score=0
+          for(const [u,v] of normals) score+=support(a+rad*u,b+rad*v,u,v,Math.max(2,Math.round(rad*.105)))
+          score/=N
+          if(score>.53 && (!best || score>best.score)) best={x:a,y:b,r:rad,score}
+        }
+      }
+      if(!best || inverted(best)) continue
+      if(best.score<.615 && !(best.score>.54 && typical>.48 && contrast(best)>.45)) continue
+      const one=sample(best.x,best.y,r)
+      if(!pairs.every(p=>clearOfBody(best,p)) || rounds.some(p=>Math.hypot(p.x-best.x,p.y-best.y)<.82*(p.r+r))) continue
+      recovered.push({...best,one})
+    }
+    // Compare weak outlines with the nearest tablets, including faint ones
+    // on the same shaded part of the tray. Gaps often have a different tint.
+    const additions=distinct(recovered)
+    const local=[...rounds,...additions].filter(p=>Math.abs(p.r-r)<.2*r && matches(p.one))
+    function nearby(p) {
+      const close=local.filter(q=>p!==q && Math.hypot(q.x-p.x,q.y-p.y)<4.8*r)
+      if(!close.length) return false
+      const tint=median(close.map(q=>q.one[0]-q.one[2]))
+      return Math.abs(p.one[0]-p.one[2]-tint)<9
+    }
+    for(let i=rounds.length-1;i>=0;i--) {
+      const p=rounds[i]
+      if(p.score<.69 && local.includes(p) && !nearby(p)) rounds.splice(i,1)
+    }
+    rounds.push(...additions.filter(p=>p.score>=.65 || nearby(p)))
+  }
+  recoverTablets()
 
   // Group by visible appearance only. Do not infer medicine identity.
   function colour([r,g,b]) {
@@ -396,13 +503,20 @@ function detect(image) {
   // then avoid counting a round contour inside a coloured oval twice.
   const findOvals=typeof module==='object' ? require('./ovals') : detectOvals
   const overlaps=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y)<.77*(p.r+q.r)
-  const ovals=findOvals(image,colour,badges).filter(p=>{
-    if(pairs.some(q=>!clearOfBody(p,q))) return false
+  const groups=findOvals(image,colour,badges)
+  // A streak or shadow can look like a second capsule colour. Prefer a
+  // repeated oval outline enclosing the centre of a narrower false pair.
+  const retained=pairs.filter(q=>!groups.some(p=>p.fitted && overlaps(p,q) &&
+    (p.r>1.15*q.r || q.contrast<80)))
+  // Curved sides of adjacent ovals can vote for a large circle in the gap.
+  const separateRounds=rounds.filter(q=>groups.filter(p=>p.fitted && overlaps(p,q)).length<2)
+  const ovals=groups.filter(p=>{
+    if(retained.some(q=>!clearOfBody(p,q,p.r<q.r ? .94 : .74))) return false
     // A complete round tablet can share a colour and scale with nearby
     // ovals. Retain its label when the filled region is also circular.
-    return !rounds.some(q=>q.r>(p.circular ? .9 : 1.15)*p.r && overlaps(p,q))
+    return !separateRounds.some(q=>q.r>(p.circular ? .9 : 1.15)*p.r && overlaps(p,q))
   })
-  const tabletsOnly=rounds.filter(p=>!ovals.some(q=>overlaps(p,q)))
+  const tabletsOnly=separateRounds.filter(p=>!ovals.some(q=>overlaps(p,q)))
   // A previous report may already have a numbered disc over the centre.
   // Align the replacement so the two numbers are not shown side by side.
   if(image.reportKeys) for(const p of ovals) {
@@ -410,7 +524,7 @@ function detect(image) {
     if(disc) Object.assign(p,{x:disc.x,y:disc.y,r:Math.max(p.r,disc.r*1.95),uncertain:true})
   }
   const loose=[
-    ...pairs.map(p=>marker(p,capsuleName(p),p.quality<.96)),
+    ...retained.map(p=>marker(p,capsuleName(p),p.quality<.96)),
     ...tabletsOnly.map(p=>marker(p,tabletName(p),p.score<.87)),
     ...ovals.map(p=>marker(p,p.label,p.uncertain))
   ]

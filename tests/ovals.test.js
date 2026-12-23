@@ -98,3 +98,14 @@ test('blue-green ovals retain their full colour mask in dim lighting',()=>{
   const items=Array.from({length:6},(_,i)=>[120+60*i,170,45,30,1.57,[40,95,142]])
   check(detect(plate(items)),items,'藍色橢圓物')
 })
+
+test('dim ovals retain a complete neighbour near the frame and a same-colour tablet',()=>{
+  const dim=[105,40,41]
+  const items=Array.from({length:12},(_,i)=>[140+76*(i%4),125+50*Math.floor(i/4),35,22,(i%3-1)*.16,dim])
+  items.push([38,180,35,22,0,dim])
+  const pill=[280,350,23,dim]
+  const found=detect(plate(items,[pill]))
+  check(found.filter(m=>m.label==='紅色橢圓物'),items)
+  check(found.filter(m=>m.label==='紅色圓錠'),[pill])
+  assert.equal(found.length,items.length+1)
+})

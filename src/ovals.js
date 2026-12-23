@@ -85,7 +85,8 @@ function detectOvals(image, colour, badges=[]) {
         for(let k=0;k<tail;k++) mask[queue[k]]=2
       }
     }
-    const floor=muted ? Math.round(level*.27) : level*.63
+    // Keep dark seams even after the encoder averages adjacent colours.
+    const floor=muted ? Math.round(level*.27) : level*.66
     for(let i=0;i<n;i++) mask[i]=Number(mask[i]===2 || selected[i]===id && difference[i]>=floor)
     return mask
   }
@@ -175,6 +176,64 @@ function detectOvals(image, colour, badges=[]) {
       return {x,y,r,ratio,area,circular:ratio<1.1 && area<1.18}
     })
   }
+  // Distance peaks can slide onto a pale streak, or disappear when JPEG
+  // subsampling bridges two dark objects. Score the inside and the dim
+  // rim of an oriented ellipse independently of the binary mask.
+  function fitOvals(level,channel,radius) {
+    const field=new Float32Array(n)
+    for(let i=0;i<n;i++) {
+      const j=4*i,c=data[j+channel],a=data[j+(channel+1)%3],b=data[j+(channel+2)%3]
+      const d=c-Math.max(a,b)
+      if(d>Math.abs(a-b)*1.1) field[i]=Math.max(0,Math.min(1,d/(level*.65),(c/level-.22)*1.4))
+    }
+    const step=Math.max(1,Math.round(.21*radius))
+    const seeds=[]
+    const pad=Math.ceil(2*radius)
+    for(let y=pad;y<h-pad;y+=step) for(let x=pad;x<w-pad;x+=step) {
+      const j=y*w+x, a=2*step, b=w*a
+      if(field[j]+field[j-a]+field[j+a]+field[j-b]+field[j+b]>1.9)
+        seeds.push({x,y,j,score:0})
+      if(seeds.length>18000) return []
+    }
+    // Reuse the same offsets for every location. The outer three samples
+    // allow for small changes of perspective and edge blur.
+    const rays=24
+    for(const scale of [.74,.86,.98,1.10]) for(let angle=0;angle<10;angle++) {
+      const r=radius*scale,u=Math.cos(angle*Math.PI/10),v=Math.sin(angle*Math.PI/10)
+      const offsets=[]
+      for(let i=0;i<rays;i++) {
+        const t=i*Math.PI*2/rays,a=r*1.5*Math.cos(t),b=r*Math.sin(t)
+        for(const k of [.44,.73,.95,1.08,1.2])
+          offsets.push(Math.round((a*v+b*u)*k)*w+Math.round((a*u-b*v)*k))
+      }
+      for(const p of seeds) {
+        const j=p.j
+        let sum=0
+        for(let i=0;i<offsets.length;i+=5) {
+          const inner=field[j+offsets[i]],mid=field[j+offsets[i+1]]
+          const rim=Math.min(field[j+offsets[i+2]]+.05,field[j+offsets[i+3]],field[j+offsets[i+4]]+.05)
+          sum+=inner*.44+mid*.56-rim*.8
+        }
+        const score=sum/rays
+        if(score>p.score) Object.assign(p,{score,r,u,v})
+      }
+    }
+    // Suppress competing fits along each ellipse's own long axis. Two
+    // side-by-side neighbours can have much closer centres than end-to-end.
+    function extent(p,x,y) {
+      const t=p.u*x+p.v*y
+      return p.r/Math.sqrt(1-(1-1/1.5**2)*t*t)
+    }
+    const keep=[]
+    for(const p of seeds.filter(p=>p.score>.275).sort((a,b)=>b.score-a.score)) {
+      if(keep.every(q=>{
+        const x=q.x-p.x,y=q.y-p.y,d=Math.sqrt(x*x+y*y)
+        return d>3.5*radius || d>.81*(extent(p,x/d,y/d)+extent(q,x/d,y/d))
+      })) keep.push(p)
+      if(keep.length>500) return []
+    }
+    return keep
+  }
   const result=[]
   for(const [name,group] of groups) {
     // Colours frequent along the frame (e.g. a wooden table or mat)
@@ -219,6 +278,29 @@ function detectOvals(image, colour, badges=[]) {
     // Round tablets of the same colour do not vote against an oval group.
     const candidates=objects.filter(p=>!p.circular)
     if(candidates.length<3 || candidates.filter(p=>p.ratio>1.19).length<Math.max(2,candidates.length*.45)) continue
+    if(muted && !hints.length) {
+      // At the resolution floor the smallest peaks are already censored.
+      // The upper quartile then describes merged objects, so use the
+      // smaller half of the observed widths for the template search.
+      const scale=radius<1.5*minRadius ? peaks[Math.floor(peaks.length*.6)].r : radius
+      const fits=fitOvals(level,channel,scale)
+      const supported=objects.filter(p=>fits.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<radius))
+      if(fits.length>=3 && supported.length>=.7*objects.length) {
+        const label=name+'色橢圓物'
+        for(const {x,y,r,score} of fits) {
+          const circular=objects.some(p=>p.circular && Math.hypot(x-p.x,y-p.y)<.75*radius)
+          result.push({x,y,r,label,circular,uncertain:score<.38,fitted:true})
+        }
+        // The full sampling ring cannot fit at the frame edge. Keep
+        // independent foreground regions there instead of dropping them.
+        for(const p of objects) {
+          if(Math.min(p.x,p.y,w-1-p.x,h-1-p.y)>Math.ceil(2*scale)) continue
+          if(fits.every(q=>Math.hypot(q.x-p.x,q.y-p.y)>.8*(q.r+p.r)))
+            result.push({...p,label,uncertain:true})
+        }
+        continue
+      }
+    }
     for(const p of objects) result.push({...p,label:name+'色橢圓物',uncertain:p.area>2 || p.ratio<1.12})
   }
   return result

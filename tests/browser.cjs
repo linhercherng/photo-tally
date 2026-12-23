@@ -105,6 +105,21 @@ async function checkCamera(browser) {
   assert.match(await $('#hint').innerText(),/已標記/)
   assert.equal(await page.evaluate(()=>current.height),810,'recover original height after size rounding')
   assert.equal(await $('.mark.check').count(),2)
+  // Phones can shrink the complete export, including the text and key.
+  const resized=await page.evaluate(async()=>{
+    const img=document.querySelector('#preview')
+    await img.decode()
+    const canvas=document.createElement('canvas')
+    canvas.width=480
+    canvas.height=Math.round(img.naturalHeight*480/img.naturalWidth)
+    canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height)
+    const file=await new Promise(done=>canvas.toBlob(done,'image/jpeg',.72))
+    const photo=await Photos.read(file)
+    URL.revokeObjectURL(photo.url)
+    return {report:photo.report,height:photo.height,count:photo.marks.length}
+  })
+  assert.ok(resized.report && Math.abs(resized.height-810*480/1226)<2,'exclude the reduced legend')
+  assert.equal(resized.count,8,'resizing an old report must not introduce duplicates')
   const roundTrip=await page.evaluate(async()=>{
     const canvas=document.createElement('canvas')
     canvas.width=800
@@ -139,10 +154,111 @@ async function checkCamera(browser) {
   await page.close()
 }
 
+async function checkCompressed(browser) {
+  const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true})
+  await page.goto(pathToFileURL(path.resolve('index.html')).href)
+  // A second pass for tiny capsule ends must preserve the larger tablet.
+  const green=[136,216,75],dark=[10,99,76]
+  const mixture=[[85,100,12,green,dark,.2],[215,100,12,green,dark,.7],
+    [340,100,12,green,dark,1.2],[230,255,41,[176,210,225]]]
+  await page.locator('#camera').setInputFiles({name:'mixed.png',mimeType:'image/png',buffer:png(mixture)})
+  await page.waitForFunction(()=>document.querySelector('#busy').hidden && current)
+  const marks=await page.evaluate(()=>current.marks)
+  assert.equal(marks.length,mixture.length)
+  for(const [x,y,r] of mixture) {
+    const near=marks.filter(p=>Math.hypot(p.x-x,p.y-y)<10)
+    assert.equal(near.length,1)
+    assert.ok(near[0].label.endsWith(r>30?'圓錠':'膠囊'))
+  }
+  await page.locator('#camera').setInputFiles({name:'tiny.png',mimeType:'image/png',
+    buffer:encode(scene([[120,100,21,green]],320,240))})
+  await page.waitForFunction(()=>document.querySelector('#busy').hidden && current.width===320)
+  assert.match(await page.locator('#hint').textContent(),/縮圖較小/)
+  // Exercise actual JPEG subsampling, image decoding and the browser worker.
+  // A correct total alone can conceal a missing object and a duplicate.
+  const cases=await page.evaluate(async()=>{
+    const cases=[]
+    for(const kind of ['oval','capsule','tablet']){
+      const canvas=document.createElement('canvas')
+      canvas.width=960
+      canvas.height=760
+      const c=canvas.getContext('2d')
+      c.fillStyle='#ece8e1'
+      c.fillRect(0,0,960,760)
+      const expected=[]
+      const capsule=kind==='capsule', tablet=kind==='tablet'
+      const cols=capsule?4:9, rows=capsule?9:7
+      for(let i=0;i<cols*rows;i++){
+        const x=480+(i%cols-(cols-1)/2)*(capsule?170:85)
+        const y=380+(Math.floor(i/cols)-(rows-1)/2)*(capsule?59:tablet?80:52)
+        expected.push([x,y])
+        c.save()
+        c.translate(x,y)
+        c.rotate(capsule?.025:((i%5)-2)*.115)
+        if(capsule){
+          c.beginPath()
+          c.roundRect(-83,-29,166,58,29)
+          c.clip()
+          c.fillStyle='#196857'
+          c.fillRect(-83,-29,83,58)
+          c.fillStyle='#a1df44'
+          c.fillRect(0,-29,83,58)
+        } else if(tablet){
+          c.shadowOffsetY=4
+          c.shadowColor='#b5aea7'
+          c.shadowBlur=7
+          c.fillStyle='#dad6ce'
+          c.beginPath()
+          c.arc(0,0,38,0,2*Math.PI)
+          c.fill()
+        } else {
+          c.scale(42,26)
+          const g=c.createRadialGradient(0,-.15,.12,0,0,1)
+          g.addColorStop(0,i%2?'#762d2c':'#5e2829')
+          g.addColorStop(.78,'#592626')
+          g.addColorStop(1,'#341116')
+          c.fillStyle=g
+          c.beginPath()
+          c.arc(0,0,1,0,2*Math.PI)
+          c.fill()
+          if(i%3!==0){
+            c.beginPath()
+            c.ellipse(0,-.67,.49,.095,0,0,2*Math.PI)
+            c.fillStyle='#e7c5a5'
+            c.fill()
+          }
+        }
+        c.restore()
+      }
+      for(const scale of [.5,.75]){
+        const reduced=document.createElement('canvas')
+        reduced.width=960*scale
+        reduced.height=760*scale
+        reduced.getContext('2d').drawImage(canvas,0,0,reduced.width,reduced.height)
+        const blob=await new Promise(done=>reduced.toBlob(done,'image/jpeg',.55))
+        const photo=await Photos.read(blob)
+        cases.push({kind,scale,expected,marks:photo.marks})
+        URL.revokeObjectURL(photo.url)
+      }
+    }
+    return cases
+  })
+  for(const {kind,scale,expected,marks} of cases){
+    assert.equal(marks.length,expected.length,kind+' at scale '+scale)
+    for(const [x,y] of expected) {
+      const near=marks.filter(p=>Math.hypot(x-p.x/scale,y-p.y/scale)<18)
+      assert.equal(near.length,1,kind+' at '+[x,y]+' scale '+scale)
+      assert.ok(near[0].label.includes({oval:'橢圓物',capsule:'膠囊',tablet:'圓錠'}[kind]))
+    }
+  }
+  await page.close()
+}
+
 async function check() {
   const browser=await chromium.launch()
   try {
     await checkCamera(browser)
+    await checkCompressed(browser)
     const page=await browser.newPage({viewport:{width:1440,height:940}})
     const errors=[]
     page.on('pageerror',e=>errors.push(e.message))

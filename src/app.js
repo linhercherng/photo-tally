@@ -173,7 +173,8 @@ function renderTools() {
     tool==='erase'?'點選誤判的編號即可刪除，其他編號會依序更新。':
     '點選照片中的編號，可修改類別或刪除標記。'
   $('hint').textContent=current?.demo?(mobile.matches?'拍照或從相簿選取':'拖放或貼上照片，開始點算'):!current?'可拖放或貼上照片':
-    current.report?'已標記過，建議用原照核對':original?'目前顯示原圖':zoom>1?'捲動查看照片細節':current.width+' × '+current.height+' px'
+    current.report?'已標記過，建議用原照核對':original?'目前顯示原圖':zoom>1?'捲動查看照片細節':
+    Math.max(current.width,current.height)<480?'縮圖較小，請用原照核對':current.width+' × '+current.height+' px'
   for(const id of [...penModes,'fit','original','exportImage','exportCsv','batch','single']) $(id).disabled=!current
   if(!current) $('zoomIn').disabled=$('zoomOut').disabled=true
 }
