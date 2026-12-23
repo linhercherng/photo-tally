@@ -2,7 +2,7 @@
   "name": "photo-tally",
   "version": "1.0.0",
   "private": true,
-  "description": "逐粒點算 · 膠囊、圓錠與彩色橢圓物離線點算工具",
+  "description": "逐粒點算 · 膠囊、圓錠、排裝藥與彩色橢圓物離線點算工具",
   "scripts": {
     "test": "node --test tests/*.test.js",
     "test:browser": "node tests/browser.cjs"

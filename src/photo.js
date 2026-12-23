@@ -10,7 +10,7 @@ const Photos=(()=>{
   // worker boundary. No user file names or code are inserted in the script.
   async function analyze(pixels) {
     if(!window.Worker) return detect(pixels)
-    const source=detectOvals.toString()+'\n'+detect.toString()+
+    const source=detectOvals.toString()+'\n'+blisterPills.toString()+'\n'+detect.toString()+
       '\nself.onmessage=e=>postMessage(detect(e.data))'
     const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}))
     let worker

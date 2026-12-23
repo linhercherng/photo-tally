@@ -4,10 +4,13 @@ const { pathToFileURL } = require('node:url')
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const { scene } = require('./scene')
+const { pack, dark } = require('./pack')
 const zlib = require('node:zlib')
 
 function png(pills) {
-  const {data,width,height}=scene(pills)
+  return encode(scene(pills))
+}
+function encode({data,width,height}) {
   function chunk(type,payload) {
     const len=Buffer.alloc(4), crc=Buffer.alloc(4)
     len.writeUInt32BE(payload.length)
@@ -122,6 +125,16 @@ async function checkCamera(browser) {
     return [original,reloaded].map(photo=>Object.fromEntries(Tally.summarize([photo])))
   })
   assert.deepEqual(roundTrip,[{'紅色橢圓物':8},{'紅色橢圓物':8}])
+  const blister=pack([[dark,null,dark,dark],[null,dark,dark,null]],{angle:-.19})
+  await takePhoto('#takePhoto',[{...frame,buffer:encode(blister.image)}])
+  await page.waitForSelector('#strip .thumb:nth-of-type(4)',{timeout:8000})
+  assert.equal(await $('#total').textContent(),'5')
+  assert.deepEqual(await $('#groups .name').allTextContents(),['黑色橢圓粒（排裝）'])
+  const reloaded=await page.evaluate(async()=>{
+    const result=await Photos.read(await Photos.annotated(current,labels()))
+    return Object.fromEntries(Tally.summarize([result]))
+  })
+  assert.deepEqual(reloaded,{'黑色橢圓粒（排裝）':5})
   assert.deepEqual(errors,[])
   await page.close()
 }

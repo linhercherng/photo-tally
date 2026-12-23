@@ -81,3 +81,20 @@ test('flat coloured stripes are not split into a chain of ovals',()=>{
   }
   assert.deepEqual(detect(img).map(p=>p.label),[])
 })
+
+test('dark touching ovals with light stripes and different shades form one group',()=>{
+  const items=Array.from({length:15},(_,i)=>[120+68*(i%5),125+44*Math.floor(i/5),
+    35,22,(i%3-1)*.16,i%2?[92,44,46]:[132,50,42]])
+  const img=plate(items)
+  for(const [x,y] of items) {
+    for(let dx=-17;dx<=17;dx++) for(let dy=-2;dy<=2;dy++) {
+      if((dx/18)**2+(dy/3)**2<=1) img.data.set([231,204,163],((y+dy-8)*img.width+x+dx)*4)
+    }
+  }
+  check(detect(img),items,'紅色橢圓物')
+})
+
+test('blue-green ovals retain their full colour mask in dim lighting',()=>{
+  const items=Array.from({length:6},(_,i)=>[120+60*i,170,45,30,1.57,[40,95,142]])
+  check(detect(plate(items)),items,'藍色橢圓物')
+})

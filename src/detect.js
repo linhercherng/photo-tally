@@ -344,11 +344,59 @@ function detect(image) {
   function marker(p,label,uncertain) {
     return {x:p.x,y:p.y,r:p.r,label,uncertain}
   }
+  // Reuse a single queue for each connected region within a mask.
+  function component(mask,start,queue) {
+    const kind=mask[start]
+    let size=1
+    queue[0]=start
+    mask[start]=0
+    for(let head=0;head<size;head++) {
+      const i=queue[head], a=i%w
+      for(const j of [i-1,i+1,i-w,i+w]) {
+        if(mask[j]!==kind || (a===0 && j===i-1) || (a===w-1 && j===i+1)) continue
+        queue[size++]=j
+        mask[j]=0
+      }
+    }
+    return size
+  }
+
+  // Require both our palette and a white rim before treating a region
+  // as a burned-in marker, and only on a verified report layout.
+  function reportDiscs() {
+    if(!image.reportKeys) return []
+    const badges=[], queue=new Int32Array(size), n=size
+    function brightness(i) {return (data[4*i]+2*data[4*i+1]+data[4*i+2])/4}
+    const ink=new Uint8Array(n)
+    for(let i=0;i<n;i++) if(image.reportKeys.some(rgb=>rgb.every((v,c)=>Math.abs(v-data[4*i+c])<30))) ink[i]=1
+    for(let i=0;i<n;i++) if(ink[i]) {
+      const size=component(ink,i,queue)
+      if(size<60 || size>n*.04) continue
+      let left=w,right=0,top=h,bottom=0
+      for(let j=0;j<size;j++) {
+        const a=queue[j]%w,b=Math.floor(queue[j]/w)
+        left=Math.min(left,a);right=Math.max(right,a)
+        top=Math.min(top,b);bottom=Math.max(bottom,b)
+      }
+      const x=(left+right)/2,y=(top+bottom)/2,r=(right-left+bottom-top+2)/4
+      if(size<.55*Math.PI*r*r || Math.abs(right-left-bottom+top)>.3*r) continue
+      let rim=0
+      for(const [u,v] of normals) {
+        const at=d=>Math.round(y+v*r*d)*w+Math.round(x+u*r*d)
+        if(brightness(at(1.05))>170 || brightness(at(1.12))>170) rim++
+      }
+      if(rim<15) continue
+      badges.push({x,y,r})
+    }
+    return badges
+  }
+  const badges=reportDiscs()
+
   // A capsule end can resemble a small oval. Keep complete capsules,
   // then avoid counting a round contour inside a coloured oval twice.
   const findOvals=typeof module==='object' ? require('./ovals') : detectOvals
   const overlaps=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y)<.77*(p.r+q.r)
-  const ovals=findOvals(image,colour).filter(p=>{
+  const ovals=findOvals(image,colour,badges).filter(p=>{
     if(pairs.some(q=>!clearOfBody(p,q))) return false
     // A complete round tablet can share a colour and scale with nearby
     // ovals. Retain its label when the filled region is also circular.
@@ -361,10 +409,12 @@ function detect(image) {
     const disc=rounds.find(q=>q.r<.85*p.r && Math.hypot(q.x-p.x,q.y-p.y)<.65*p.r)
     if(disc) Object.assign(p,{x:disc.x,y:disc.y,r:Math.max(p.r,disc.r*1.95),uncertain:true})
   }
-  return [
+  const loose=[
     ...pairs.map(p=>marker(p,capsuleName(p),p.quality<.96)),
     ...tabletsOnly.map(p=>marker(p,tabletName(p),p.score<.87)),
     ...ovals.map(p=>marker(p,p.label,p.uncertain))
-  ].sort((a,b)=>a.y-b.y || a.x-b.x)
+  ]
+  const checkPacks=typeof module==='object' ? require('./blister') : blisterPills
+  return checkPacks(image,colour,loose,component,badges).sort((a,b)=>a.y-b.y || a.x-b.x)
 }
 if (typeof module === 'object') module.exports = { detect }
