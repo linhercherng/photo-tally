@@ -8,11 +8,12 @@
   <title>逐粒點算 · Photo Tally</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%23075f50'/%3E%3Cg transform='rotate(43 20 20)'%3E%3Crect x='14' y='7' width='12' height='26' rx='6' fill='white'/%3E%3Cpath d='M14 20h12v7a6 6 0 0 1-12 0z' fill='%2392e8bd'/%3E%3C/g%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
-  <script src="src/detect.js" defer></script>
+  <script src="src/ovals.js?v=2" defer></script>
+  <script src="src/detect.js?v=2" defer></script>
   <script src="src/tally.js" defer></script>
   <script src="src/sample.js" defer></script>
-  <script src="src/photo.js" defer></script>
-  <script src="src/app.js" defer></script>
+  <script src="src/photo.js?v=2" defer></script>
+  <script src="src/app.js?v=2" defer></script>
 </head>
 <body>
 <header>
@@ -61,7 +62,7 @@
           <h2 class="desktop">加入照片開始點算</h2>
           <h2 class="mobile">拍一張，逐顆點算</h2>
           <p class="desktop">支援多張照片，也可以直接拖放或貼上。</p>
-          <p class="mobile">將膠囊、圓錠平鋪，從正上方拍攝。<br>拍完會自動標記、分類並加總。</p>
+          <p class="mobile">將膠囊、圓錠或橢圓物平鋪後俯拍。<br>拍完會自動標記、分類並加總。</p>
           <button class="primary mobile" id="startCamera"><i data-icon="camera"></i>拍照點算</button>
           <button class="primary" id="choose"><i data-icon="photo"></i><span class="desktop">選擇照片</span><span class="mobile">從相簿選取</span></button>
           <button class="quiet" id="loadExample">開啟混合範例</button>
@@ -129,7 +130,8 @@
 <dialog id="guide">
   <div class="heading"><h2>使用說明</h2><button class="quiet close" aria-label="關閉"><i data-icon="close"></i></button></div>
   <ol>
-    <li><b>拍攝</b>　把膠囊或圓錠平鋪一層，從正上方拍攝。手機按「拍照點算」，拍完確認使用照片就會自動計數。按「拍照」可再加一張。相機未開啟時，可先拍照再從相簿選取。</li>
+    <li><b>拍攝</b>　把膠囊、圓錠或橢圓物平鋪一層，從正上方拍攝。手機按「拍照點算」，確認使用照片後就會自動計數。按「拍照」可再加一張。相機未開啟時，可先拍照再從相簿選取。</li>
+    <li><b>密集物件</b>　同色、大小相近的鮮豔橢圓物會依外觀分組，例如「紅色橢圓物」。請盡量使用原照，舊編號可能遮住輪廓。</li>
     <li><b>加入照片</b>　選取一張或多張照片，也可直接拖放或貼上。第一次加入照片時，會自動移除示範資料。</li>
     <li><b>核對</b>　使用放大與原圖比對。點編號可改類別，點鉛筆可整類改名。橘色小點代表建議優先核對，其他標記也需確認。</li>
     <li><b>校正</b>　選「補標」後輸入或挑選類別，再點漏掉的位置。「刪除」可連續移除誤判，按 Ctrl + Z 復原。放大後可捲動圖片。</li>

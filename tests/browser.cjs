@@ -74,6 +74,54 @@ async function checkCamera(browser) {
     assert.ok(await $('#takePhoto').isVisible())
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'mobile width '+width)
   }
+  // Simulate a partial report from an earlier version. Neither its legend
+  // nor the two old badges should be counted as new objects.
+  const oldReport=await page.evaluate(async()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=1226
+    canvas.height=810
+    const c=canvas.getContext('2d')
+    c.fillStyle='#f3f0ee'
+    c.fillRect(0,0,canvas.width,canvas.height)
+    const marks=[]
+    for(let i=0;i<8;i++) {
+      const x=430+114*(i%4), y=365+76*Math.floor(i/4)
+      c.fillStyle='#b81a0f'
+      c.beginPath()
+      c.ellipse(x,y,57,38,0,0,Math.PI*2)
+      c.fill()
+      if(i===2 || i===5) marks.push({x,y,r:33,label:'紅色圓錠'})
+    }
+    const blob=await Photos.annotated({marks,width:canvas.width,height:canvas.height,url:canvas.toDataURL()},['紅色圓錠'])
+    return [...new Uint8Array(await blob.arrayBuffer())]
+  })
+  await takePhoto('#takePhoto',[{...frame,buffer:Buffer.from(oldReport)}])
+  await page.waitForSelector('#strip .thumb:nth-of-type(3)',{timeout:8000})
+  assert.equal(await $('#total').innerText(),'8')
+  assert.deepEqual(await $('#groups .name').allTextContents(),['紅色橢圓物'])
+  assert.match(await $('#hint').innerText(),/已標記/)
+  assert.equal(await page.evaluate(()=>current.height),810,'recover original height after size rounding')
+  assert.equal(await $('.mark.check').count(),2)
+  const roundTrip=await page.evaluate(async()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=800
+    canvas.height=600
+    const c=canvas.getContext('2d')
+    c.fillStyle='#f3f0ee'
+    c.fillRect(0,0,800,600)
+    for(let i=0;i<8;i++) {
+      const x=202+132*(i%4), y=256+88*Math.floor(i/4)
+      c.fillStyle='#b81a0f'
+      c.beginPath()
+      c.ellipse(x,y,66,44,0,0,Math.PI*2)
+      c.fill()
+    }
+    const original=await Photos.read(await new Promise(resolve=>canvas.toBlob(resolve)))
+    const annotated=await Photos.annotated(original,[...Tally.summarize([original]).keys()])
+    const reloaded=await Photos.read(annotated)
+    return [original,reloaded].map(photo=>Object.fromEntries(Tally.summarize([photo])))
+  })
+  assert.deepEqual(roundTrip,[{'紅色橢圓物':8},{'紅色橢圓物':8}])
   assert.deepEqual(errors,[])
   await page.close()
 }
@@ -136,6 +184,7 @@ async function check() {
     assert.equal(await $('.mark:visible').count(),0)
     await $('#original').click()
     assert.equal(await $('.mark:visible').count(),3)
+    let report
     for(const [button,ext] of [['#exportImage','.png'],['#exportCsv','.csv']]) {
       const pending=page.waitForEvent('download')
       await $(button).click()
@@ -143,7 +192,10 @@ async function check() {
       assert.ok(file.suggestedFilename().endsWith(ext))
       const bytes=require('node:fs').readFileSync(await file.path())
       if (ext==='.csv') assert.ok(bytes.toString().includes('校正類別'))
-      else assert.ok(bytes.readUInt32BE(20)>380)
+      else {
+        assert.ok(bytes.readUInt32BE(20)>380)
+        report=bytes
+      }
     }
     await $('#strip .thumb').nth(1).click()
     assert.equal(await $('#groups .group').count(),2)
@@ -156,6 +208,16 @@ async function check() {
     await count(3)
     await $('#files').setInputFiles({...photo,name:'空白.png',buffer:png([])})
     await count(0)
+    await $('#files').setInputFiles({...photo,name:'統計圖.png',buffer:report})
+    await page.waitForFunction(()=>document.getElementById('filename').textContent==='統計圖.png')
+    assert.match(await $('#hint').innerText(),/已標記/)
+    const box=await $('#picture').boundingBox()
+    assert.ok(Math.abs(box.height/box.width-380/480)<.01,'omit the previous statistics from the photo')
+    const pending=page.waitForEvent('download')
+    await $('#exportImage').click()
+    const bytes=require('node:fs').readFileSync(await (await pending).path())
+    const groups=await $('#groups .group').count()
+    assert.equal(bytes.readUInt32BE(20),380+13*(4+2*groups),'only one footer on export')
     assert.deepEqual(errors,[])
     console.log('Offline UI, mixed batch, corrections, downloads, failure handling and responsive widths passed.')
   } finally {

@@ -1,0 +1,83 @@
+const {test}=require('node:test')
+const assert=require('node:assert/strict')
+const {detect}=require('../src/detect')
+const {scene}=require('./scene')
+
+// Touching ellipses with soft shading and a specular highlight. Positions,
+// colours and counts are independent of the real photographs.
+function plate(items, pills=[]) {
+  const img=scene(pills,600,460)
+  for (const [cx,cy,a,b,angle,colour] of items) {
+    const u=Math.cos(angle), v=Math.sin(angle)
+    for (let y=cy-a; y<=cy+a; y++) for (let x=cx-a; x<=cx+a; x++) {
+      const tx=((x-cx)*u+(y-cy)*v)/a
+      const ty=((y-cy)*u-(x-cx)*v)/b
+      const d=tx*tx+ty*ty
+      if(d>1) continue
+      const light=1-.4*d*d-.08*ty
+      const highlight=160*Math.exp(-((tx+.27)**2+2*(ty+.34)**2)*32)
+      const index=(y*img.width+x)*4
+      for(let c=0;c<3;c++) img.data[index+c]=colour[c]*light+highlight
+    }
+  }
+  return img
+}
+
+const red=[181,19,12], blue=[24,89,205]
+function check(found,items,label) {
+  assert.equal(found.length,items.length,JSON.stringify(found))
+  for (const [x,y] of items) {
+    const matches=found.filter(p=>Math.hypot(p.x-x,p.y-y)<13)
+    assert.equal(matches.length,1,'requires a single marker near '+x+','+y)
+    if(label) assert.equal(matches[0].label,label)
+  }
+}
+
+test('separates touching glossy ovals and groups different orientations',()=>{
+  const items=Array.from({length:12},(_,i)=>[135+85*(i%4),130+54*Math.floor(i/4),43,28,(i%2?1:-1)*.14,red])
+  check(detect(plate(items)),items,'紅色橢圓物')
+})
+
+test('ovals with different colours stay separate in the same scene',()=>{
+  const items=Array.from({length:10},(_,i)=>[130+54*(i%5),155+95*Math.floor(i/5),46,28,1.49,i<5?red:blue])
+  const found=detect(plate(items))
+  check(found,items)
+  assert.deepEqual(Object.fromEntries(Object.entries(Object.groupBy(found,m=>m.label))
+    .map(([name,group])=>[name,group.length])),{'紅色橢圓物':5,'藍色橢圓物':5})
+})
+
+test('ovals can coexist with an independent capsule and round tablets',()=>{
+  const items=Array.from({length:6},(_,i)=>[120+60*i,170,45,30,1.57,red])
+  const pills=[[115,321,22,[136,216,75],[10,99,76],0],[260,330,25,blue],[350,330,25,blue]]
+  const found=detect(plate(items,pills))
+  check(found,[...items,...pills])
+  assert.equal(found.filter(m=>m.label.includes('膠囊')).length,1)
+  assert.equal(found.filter(m=>m.label.includes('圓錠')).length,2)
+})
+
+test('dense coloured circles remain tablets, not a new oval class',()=>{
+  const pills=Array.from({length:12},(_,i)=>[110+56*(i%4),95+56*Math.floor(i/4),28,red])
+  check(detect(scene(pills)),pills,'紅色圓錠')
+})
+
+test('a minority of ovals can coexist with more round tablets of the same colour',()=>{
+  const items=Array.from({length:3},(_,i)=>[120+60*i,170,45,30,1.57,red])
+  const pills=Array.from({length:4},(_,i)=>[100+63*i,330,28,red])
+  const found=detect(plate(items,pills))
+  check(found.filter(m=>m.label==='紅色圓錠'),pills)
+  check(found.filter(m=>m.label==='紅色橢圓物'),items)
+})
+
+test('tight rows of small ovals do not add markers in the gaps',()=>{
+  const items=Array.from({length:42},(_,i)=>[129+57*(i%7),145+34*Math.floor(i/7),
+    29,18,(i%2?1:-1)*.14,[35,47,204]])
+  check(detect(plate(items)),items,'藍色橢圓物')
+})
+
+test('flat coloured stripes are not split into a chain of ovals',()=>{
+  const img=scene([])
+  for(let y=60;y<310;y+=70) for(let j=y;j<y+40;j++) {
+    for(let x=50;x<430;x++) img.data.set(red,(j*img.width+x)*4)
+  }
+  assert.deepEqual(detect(img).map(p=>p.label),[])
+})

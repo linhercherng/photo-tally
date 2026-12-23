@@ -344,9 +344,27 @@ function detect(image) {
   function marker(p,label,uncertain) {
     return {x:p.x,y:p.y,r:p.r,label,uncertain}
   }
+  // A capsule end can resemble a small oval. Keep complete capsules,
+  // then avoid counting a round contour inside a coloured oval twice.
+  const findOvals=typeof module==='object' ? require('./ovals') : detectOvals
+  const overlaps=(p,q)=>Math.hypot(p.x-q.x,p.y-q.y)<.77*(p.r+q.r)
+  const ovals=findOvals(image,colour).filter(p=>{
+    if(pairs.some(q=>!clearOfBody(p,q))) return false
+    // A complete round tablet can share a colour and scale with nearby
+    // ovals. Retain its label when the filled region is also circular.
+    return !rounds.some(q=>q.r>(p.circular ? .9 : 1.15)*p.r && overlaps(p,q))
+  })
+  const tabletsOnly=rounds.filter(p=>!ovals.some(q=>overlaps(p,q)))
+  // A previous report may already have a numbered disc over the centre.
+  // Align the replacement so the two numbers are not shown side by side.
+  if(image.reportKeys) for(const p of ovals) {
+    const disc=rounds.find(q=>q.r<.85*p.r && Math.hypot(q.x-p.x,q.y-p.y)<.65*p.r)
+    if(disc) Object.assign(p,{x:disc.x,y:disc.y,r:Math.max(p.r,disc.r*1.95),uncertain:true})
+  }
   return [
     ...pairs.map(p=>marker(p,capsuleName(p),p.quality<.96)),
-    ...rounds.map(p=>marker(p,tabletName(p),p.score<.87))
+    ...tabletsOnly.map(p=>marker(p,tabletName(p),p.score<.87)),
+    ...ovals.map(p=>marker(p,p.label,p.uncertain))
   ].sort((a,b)=>a.y-b.y || a.x-b.x)
 }
 if (typeof module === 'object') module.exports = { detect }
