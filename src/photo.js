@@ -166,7 +166,13 @@ const Photos=(()=>{
     image.src=photo.url
     const counts=Tally.summarize([photo])
     const marks=photo.marks
-    const factor=Math.min(1,4096/Math.max(photo.width,photo.height))
+    // At thumbnail size the minimum readable number can cover two items.
+    // Enlarge only the export, keeping the original counting coordinates.
+    const longest=Math.max(photo.width,photo.height)
+    const radii=marks.map(p=>p.r).sort((a,b)=>a-b)
+    const typical=radii[Math.floor(radii.length/4)]
+    const enlarge=longest<480 && typical>0 ? Math.min(6,Math.ceil(18/typical)) : 1
+    const factor=Math.min(Math.max(1,enlarge),4096/longest)
     const w=Math.max(1,Math.round(photo.width*factor)), h=Math.max(1,Math.round(photo.height*factor))
     const width=Math.max(480,w)
     const size=legendSize(width)

@@ -230,21 +230,29 @@ async function checkCompressed(browser) {
         }
         c.restore()
       }
-      for(const scale of [.5,.75]){
+      for(const scale of (kind==='oval' ? [.2,.5,.75] : [.5,.75])){
         const reduced=document.createElement('canvas')
         reduced.width=960*scale
         reduced.height=760*scale
         reduced.getContext('2d').drawImage(canvas,0,0,reduced.width,reduced.height)
         const blob=await new Promise(done=>reduced.toBlob(done,'image/jpeg',.55))
         const photo=await Photos.read(blob)
-        cases.push({kind,scale,expected,marks:photo.marks})
+        let exportWidth
+        if(scale<.5) {
+          const output=await Photos.annotated(photo,[...new Set(photo.marks.map(p=>p.label))])
+          const bitmap=await createImageBitmap(output)
+          exportWidth=bitmap.width
+          bitmap.close()
+        }
+        cases.push({kind,scale,expected,marks:photo.marks,exportWidth})
         URL.revokeObjectURL(photo.url)
       }
     }
     return cases
   })
-  for(const {kind,scale,expected,marks} of cases){
+  for(const {kind,scale,expected,marks,exportWidth} of cases){
     assert.equal(marks.length,expected.length,kind+' at scale '+scale)
+    if(scale<.5) assert.ok(exportWidth>480,'enlarge tiny photos before drawing the numbers')
     for(const [x,y] of expected) {
       const near=marks.filter(p=>Math.hypot(x-p.x/scale,y-p.y/scale)<18)
       assert.equal(near.length,1,kind+' at '+[x,y]+' scale '+scale)

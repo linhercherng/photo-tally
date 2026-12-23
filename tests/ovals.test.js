@@ -109,3 +109,31 @@ test('dim ovals retain a complete neighbour near the frame and a same-colour tab
   check(found.filter(m=>m.label==='紅色圓錠'),[pill])
   assert.equal(found.length,items.length+1)
 })
+
+test('a thumbnail keeps one marker per dim oval across spaced and touching layouts',()=>{
+  const width=159,height=139
+  for(const gap of [0,3]) for(const mixed of [false,true]){
+    const image=scene([],width,height),centres=[]
+    for(let row=0;row<6;row++) for(let col=0;col<7;col++){
+      const cx=30+(12+gap)*col,cy=35+(8+gap)*row
+      const blue=mixed && row<2 && col<2
+      const tint=blue ? [42,45,106] : [106,42,45]
+      centres.push([cx,cy,blue?'藍色橢圓物':'紅色橢圓物'])
+      for(let y=cy-4;y<=cy+4;y++) for(let x=cx-6;x<=cx+6;x++){
+        const d=((x-cx)/6)**2+((y-cy)/4)**2
+        if(d>1) continue
+        const l=1-.62*d*d
+        const rgb=tint.map(v=>v*l)
+        if(row%2 && y===cy-2 && Math.abs(x-cx)<=2) rgb.fill(174)
+        image.data.set(rgb,4*(width*y+x))
+      }
+    }
+    const marks=detect(image)
+    assert.equal(marks.length,centres.length,'gap '+gap)
+    for(const [x,y,label] of centres) {
+      const nearby=marks.filter(p=>Math.hypot(x-p.x,y-p.y)<3)
+      assert.equal(nearby.length,1,'one marker at '+[x,y])
+      assert.equal(nearby[0].label,label)
+    }
+  }
+})
