@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#075b4e">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' 'unsafe-inline' file:; img-src 'self' file: blob: data:; worker-src blob:; base-uri 'none'; form-action 'none'">
+  <title>逐粒點算 · Photo Tally</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="src/detect.js" defer></script>
+  <script src="src/tally.js" defer></script>
+  <script src="src/sample.js" defer></script>
+  <script src="src/photo.js" defer></script>
+  <script src="src/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="shell head">
+    <h1><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="12" fill="#075f50"/><path d="M9 15V9h6m10 22h6v-6" stroke="#96efd0" fill="none" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><g transform="rotate(43 20 20)"><rect x="14" y="7" width="12" height="26" rx="6" fill="white"/><path fill="#92e8bd" d="M14 20h12v7a6 6 0 0 1-12 0z"/><path d="M14 20h12" stroke="#075f50" stroke-width="2"/></g></svg>逐粒點算 <span>Photo Tally</span></h1>
+    <span class="local"><i data-icon="shield"></i>僅在本機處理</span>
+    <button id="help" class="quiet" aria-label="使用說明"><i data-icon="help"></i><span>使用說明</span></button>
+    <button id="open" class="primary"><i data-icon="upload"></i>加入照片</button>
+    <input id="files" type="file" multiple accept="image/png,image/jpeg,image/webp,image/avif,image/heic,image/heif" hidden>
+  </div>
+</header>
+<main class="shell">
+  <section class="workspace" aria-label="照片工作區">
+    <div class="viewer panel">
+      <div class="toolbar">
+        <div class="file"><i data-icon="photo"></i><h2 id="filename">照片預覽</h2><span id="example" hidden>範例</span></div>
+        <div class="actions">
+          <button class="quiet" id="original" aria-pressed="false" title="切換原圖與編號"><i data-icon="eye"></i><span>看原圖</span></button>
+          <button class="quiet" id="removePhoto" aria-label="移除這張照片" title="移除這張照片"><i data-icon="trash"></i></button>
+        </div>
+      </div>
+      <div id="stage">
+        <div id="frame">
+          <div id="picture" hidden>
+            <img id="preview" alt="目前的盤點照片" draggable="false">
+            <div id="markers"></div>
+          </div>
+        </div>
+        <div id="empty" hidden>
+          <i data-icon="photo"></i><h2>加入照片開始點算</h2>
+          <p>支援多張照片，也可以直接拖放或貼上。</p>
+          <button class="primary" id="choose">選擇照片</button>
+          <button class="quiet" id="loadExample">開啟混合範例</button>
+        </div>
+        <div id="busy" role="status" hidden><progress></progress><span></span></div>
+      </div>
+      <div class="footbar">
+        <span id="hint">可拖放照片或按 Ctrl + V 貼上</span>
+        <div class="zoom">
+          <button class="quiet" id="zoomOut" aria-label="縮小"><i data-icon="minus"></i></button>
+          <span id="scale">100%</span>
+          <button class="quiet" id="zoomIn" aria-label="放大"><i data-icon="plus"></i></button>
+          <button class="quiet" id="fit" aria-label="符合視窗" title="符合視窗"><i data-icon="fit"></i></button>
+        </div>
+      </div>
+    </div>
+    <div id="strip" aria-label="切換照片"></div>
+  </section>
+  <aside class="panel">
+    <div class="results">
+      <div class="heading">
+        <h2>點算結果</h2>
+        <div class="tabs" role="group" aria-label="統計範圍">
+          <button id="single" aria-pressed="true">本張</button>
+          <button id="batch" aria-pressed="false">全部</button>
+        </div>
+      </div>
+      <div class="stat" aria-live="polite"><strong id="total">0</strong><span>顆</span><span id="kinds"></span></div>
+      <div id="bar" aria-hidden="true"></div>
+      <div id="groups"></div>
+      <p id="review" hidden></p>
+    </div>
+    <div class="editArea">
+      <div class="heading"><h2>校正標記</h2>
+        <button class="quiet" id="undo" disabled><i data-icon="undo"></i>復原</button>
+      </div>
+      <div class="tools" role="group" aria-label="標記工具">
+        <button id="inspect" aria-pressed="true"><i data-icon="pointer"></i>檢視</button>
+        <button id="add" aria-pressed="false"><i data-icon="add"></i>補標</button>
+        <button id="erase" aria-pressed="false"><i data-icon="erase"></i>刪除</button>
+      </div>
+      <div id="addOptions" hidden><label for="newLabel">補標類別</label><input id="newLabel" list="labels" maxlength="32"></div>
+      <p id="tip">點選照片中的編號，可修改類別或刪除標記。</p>
+    </div>
+    <div class="exports">
+      <button class="primary" id="exportImage"><i data-icon="download"></i>下載本張標記圖</button>
+      <button id="exportCsv"><i data-icon="table"></i>匯出全部 CSV</button>
+    </div>
+  </aside>
+  <footer><i data-icon="info"></i>結果依外觀分組，請逐顆核對。相似外觀無法確認藥品身分或劑量。</footer>
+</main>
+<div id="drop" hidden>放開以加入照片</div>
+<div id="notice" role="status" hidden></div>
+<datalist id="labels"></datalist>
+<dialog id="editor">
+  <form id="labelForm">
+    <div class="heading"><h2 id="editTitle">修改標記</h2><button type="button" class="quiet close" aria-label="關閉"><i data-icon="close"></i></button></div>
+    <label for="labelText">類別名稱</label>
+    <input id="labelText" list="labels" maxlength="32" required autocomplete="off">
+    <p id="editTip"></p>
+    <div class="buttons"><button type="button" id="deleteMark">刪除標記</button><button type="submit" id="saveLabel" class="primary">儲存</button></div>
+  </form>
+</dialog>
+<dialog id="guide">
+  <div class="heading"><h2>使用說明</h2><button class="quiet close" aria-label="關閉"><i data-icon="close"></i></button></div>
+  <ol>
+    <li><b>拍攝</b>　讓膠囊或圓錠在素色托盤上平鋪一層。從正上方拍攝，保持清晰，避免反光與遮擋。</li>
+    <li><b>加入照片</b>　選取一張或多張照片，也可直接拖放或貼上。第一次加入照片時，會自動移除示範資料。</li>
+    <li><b>核對</b>　使用放大與原圖比對。點編號可改類別，點鉛筆可整類改名。橘色小點代表建議優先核對，其他標記也需確認。</li>
+    <li><b>校正</b>　選「補標」後輸入或挑選類別，再點漏掉的位置。「刪除」可連續移除誤判，按 Ctrl + Z 復原。放大後可捲動圖片。</li>
+    <li><b>匯出</b>　標記圖會附本張分類與總數。CSV 包含每張和整批統計，同名類別合計，跨圖重複拍到的顆粒會重複計算。</li>
+  </ol>
+  <p>圖片只在本機瀏覽器處理。離開或重新整理前，請先下載要保存的結果。</p>
+</dialog>
+</body>
+</html>
