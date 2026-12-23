@@ -506,15 +506,26 @@ function detect(image) {
   const groups=findOvals(image,colour,badges)
   // A streak or shadow can look like a second capsule colour. Prefer a
   // repeated oval outline enclosing the centre of a narrower false pair.
+  // Without a reliable capsule group, a weak pair can also run from the
+  // shadow between neighbours to the centre of an entire oval.
   const retained=pairs.filter(q=>!groups.some(p=>p.fitted && overlaps(p,q) &&
-    (p.r>1.15*q.r || q.contrast<80)))
+    (p.r>1.15*q.r || q.contrast<80 ||
+     (!length && q.quality<.96 && p.elongated && !p.circular && !p.uncertain && p.r>=q.r))))
   // Curved sides of adjacent ovals can vote for a large circle in the gap.
   const separateRounds=rounds.filter(q=>groups.filter(p=>p.fitted && overlaps(p,q)).length<2)
   const ovals=groups.filter(p=>{
     if(retained.some(q=>!clearOfBody(p,q,p.r<q.r ? .94 : .74))) return false
     // A complete round tablet can share a colour and scale with nearby
     // ovals. Retain its label when the filled region is also circular.
-    return !separateRounds.some(q=>q.r>(p.circular ? .9 : 1.15)*p.r && overlaps(p,q))
+    return !separateRounds.some(q=>{
+      if(!overlaps(p,q)) return false
+      // A weak circular shadow can surround an elongated foreground.
+      // Keep strong, complete circles and substantially larger tablets.
+      const circular=p.circular || (p.fitted && q.score>=1)
+      if(p.elongated && !circular && !p.uncertain &&
+         q.r<1.8*p.r && Math.hypot(p.x-q.x,p.y-q.y)<.65*q.r) return false
+      return q.r>(circular ? .9 : 1.15)*p.r
+    })
   })
   const tabletsOnly=separateRounds.filter(p=>!ovals.some(q=>overlaps(p,q)))
   // A previous report may already have a numbered disc over the centre.

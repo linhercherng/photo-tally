@@ -94,6 +94,43 @@ test('dark touching ovals with light stripes and different shades form one group
   check(detect(img),items,'紅色橢圓物')
 })
 
+test('dark ovals keep one centre when pale stripes split the foreground',()=>{
+  for (const gap of [0,18]) {
+    const items=[]
+    for(let row=0;row<4;row++) for(let col=0;col<6;col++) {
+      const angle=(col+2*row)%3===0 ? .24 : -.19
+      const shade=[68,78,90,118][(col+row)%4]
+      items.push([80+col*(46+gap),100+row*(32+gap),23,15,angle,[shade,.3*shade,.31*shade]])
+    }
+    // A real round tablet of the same colour with a score line.
+    const tablet=[items[5][0]+41,100,16,[100,33,36]]
+    const img=plate(items,[tablet])
+    for(let x=tablet[0]-11;x<=tablet[0]+11;x++) {
+      img.data.set([180,164,165],(tablet[1]*img.width+x)*4)
+    }
+    for (const [i,[cx,cy,a,b,angle]] of items.entries()) {
+      if(i%4===0) continue
+      const u=Math.cos(angle),v=Math.sin(angle)
+      for(let dy=-b;dy<=b;dy++) for(let dx=-a;dx<=a;dx++) {
+        const x=dx*u+dy*v,y=dy*u-dx*v
+        if((x/15)**2+((y-(i%2 ? 11 : -12))/6)**2<1)
+          img.data.set([220,180,147],4*((cy+dy)*img.width+cx+dx))
+      }
+    }
+    const marks=detect(img)
+    check(marks.filter(p=>p.label==='紅色橢圓物'),items)
+    check(marks.filter(p=>p.label==='紅色圓錠'),[tablet])
+    assert.equal(marks.length,items.length+1)
+  }
+})
+
+test('a circular shadow around a dark oval does not change its class',()=>{
+  const dim=[100,33,36]
+  const items=Array.from({length:12},(_,i)=>[140+76*(i%4),115+50*Math.floor(i/4),33,21,(i%3-1)*.16,dim])
+  items.push([281,324,33,20,0,dim])
+  check(detect(plate(items,[[281,324,28,[145,134,124]]])),items,'紅色橢圓物')
+})
+
 test('blue-green ovals retain their full colour mask in dim lighting',()=>{
   const items=Array.from({length:6},(_,i)=>[120+60*i,170,45,30,1.57,[40,95,142]])
   check(detect(plate(items)),items,'藍色橢圓物')

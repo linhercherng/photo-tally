@@ -203,7 +203,8 @@ function detectOvals(image, colour, badges=[]) {
   // Distance peaks can slide onto a pale streak, or disappear when JPEG
   // subsampling bridges two dark objects. Score the inside and the dim
   // rim of an oriented ellipse independently of the binary mask.
-  function fitOvals(level,channel,radius,tiny) {
+  const scales=[.74,.86,.98,1.10]
+  function fitOvals(level,channel,radius,tiny,refit=false) {
     const field=new Float32Array(n)
     const core=tiny ? new Uint8Array(n) : null
     const saturation=level*(tiny ? .55 : .65)
@@ -216,7 +217,16 @@ function detectOvals(image, colour, badges=[]) {
     const step=Math.max(1,Math.round(.21*radius))
     const seeds=[]
     const pad=Math.ceil(2*radius)
-    for(let y=pad;y<h-pad;y+=step) for(let x=pad;x<w-pad;x+=step) {
+    // Sample from both ends so rotating a photo does not change which
+    // side of a narrow contact line gets visited by a coarse grid.
+    function grid(length) {
+      const points=[], mid=Math.floor(length/2)
+      for(let a=pad;a<mid;a+=step) points.push(a,length-1-a)
+      if(length%2 && mid>=pad) points.push(mid)
+      return points
+    }
+    const rows=grid(h), cols=grid(w)
+    for(const y of rows) for(const x of cols) {
       const j=y*w+x, a=2*step, b=w*a
       // A warm background can have the same dominant channel. Require
       // agreement at several points in the interior, not just one pixel.
@@ -228,7 +238,7 @@ function detectOvals(image, colour, badges=[]) {
     // Reuse the same offsets for every location. The outer three samples
     // allow for small changes of perspective and edge blur.
     const rays=24
-    for(const scale of [.74,.86,.98,1.10]) for(let angle=0;angle<10;angle++) {
+    for(const scale of scales) for(let angle=0;angle<10;angle++) {
       const r=radius*scale,u=Math.cos(angle*Math.PI/10),v=Math.sin(angle*Math.PI/10)
       const offsets=[]
       for(let i=0;i<rays;i++) {
@@ -244,7 +254,9 @@ function detectOvals(image, colour, badges=[]) {
           const rim=Math.min(field[j+offsets[i+2]]+.05,field[j+offsets[i+3]],field[j+offsets[i+4]]+.05)
           sum+=inner*.44+mid*.56-rim*.8
         }
-        const score=sum/rays
+        // Give the centre a small vote against a fit straddling a dark
+        // seam. A single pixel is unreliable in the thumbnail core mask.
+        const score=sum/rays*(tiny ? 1 : .9+.1*field[j])
         if(score>p.score) Object.assign(p,{score,r,u,v})
       }
     }
@@ -252,11 +264,15 @@ function detectOvals(image, colour, badges=[]) {
     // side-by-side neighbours can have much closer centres than end-to-end.
     function extent(p,x,y) {
       const t=p.u*x+p.v*y
-      return p.r/Math.sqrt(1-(1-1/1.5**2)*t*t)
+      // A pale stripe can leave a small, convincing match at either end.
+      // Reserve space for the whole body when its width is resolved.
+      const r=tiny && !refit ? p.r : Math.max(p.r,.9*radius)
+      return r/Math.sqrt(1-(1-1/1.5**2)*t*t)
     }
     const keep=[]
     const clearance=tiny ? .86 : .81
-    for(const p of seeds.filter(p=>p.score>.275).sort((a,b)=>b.score-a.score)) {
+    const minimum=tiny ? .275 : .255
+    for(const p of seeds.filter(p=>p.score>minimum).sort((a,b)=>b.score-a.score)) {
       if(keep.every(q=>{
         const x=q.x-p.x,y=q.y-p.y,d=Math.sqrt(x*x+y*y)
         return d>3.5*radius || d>clearance*(extent(p,x/d,y/d)+extent(q,x/d,y/d))
@@ -265,7 +281,7 @@ function detectOvals(image, colour, badges=[]) {
     }
     return keep
   }
-  function groupOvals(label,level,channel,mask,peaks,hints,coreRadius=0) {
+  function groupOvals(label,level,channel,mask,peaks,hints,coreRadius=0,body=mask) {
     const muted=channel>=0
     if(hints.length) {
       peaks=peaks.filter(p=>hints.every(q=>Math.hypot(p.x-q.x,p.y-q.y)>1.7*q.r))
@@ -305,18 +321,48 @@ function detectOvals(image, colour, badges=[]) {
       // smaller half of the observed widths for the template search.
       const scale=!coreRadius && radius<1.5*minRadius ? peaks[Math.floor(peaks.length*.6)].r : radius
       const fits=fitOvals(level,channel,scale,!!coreRadius)
-      const supported=objects.filter(p=>fits.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<radius))
-      if(fits.length>=3 && supported.length>=.7*objects.length) {
+      function supported(list) {
+        return list.length>=3 && objects.filter(p=>
+          list.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<radius)).length>=.7*objects.length
+      }
+      // Shadows and streaks shrink the distance peaks. If many of the
+      // strongest matches hit the largest template, put their median at
+      // the second size and search once more. Never add the two passes.
+      if(fits.length>=6) {
+        const best=fits.slice(0,Math.ceil(fits.length/2)).map(p=>p.r).sort((a,b)=>a-b)
+        const wider=best[Math.floor(best.length/2)]/scales[1]
+        if(wider>scale*1.05 && best.filter(r=>r>scale).length>=.2*best.length) {
+          const refined=markers(fitOvals(level,channel,wider,!!coreRadius,true),wider)
+          if(supported(refined)) return refined
+        }
+      }
+      const initial=markers(fits,scale)
+      if(supported(initial)) return initial
+
+      function markers(fits,scale) {
+        if(fits.length<3) return []
         const result=[]
-        for(const {x,y,r,score} of fits) {
+        // Reassign foreground after separating the centres. Even on
+        // thumbnails use the full body here, not just the bright core.
+        const shapes=regions(body,fits.map(p=>({...p,r:scale})))
+        for(const [i,{x,y,r,score}] of fits.entries()) {
+          const shape=shapes[i]
+          // A few pixels of wood grain can pass the template test.
+          if(shape.area<.2) continue
           const circular=objects.some(p=>p.circular && Math.hypot(x-p.x,y-p.y)<.75*radius)
-          result.push({x,y,r,label,circular,uncertain:score<.38,fitted:true})
+          const dx=shape.x-x, dy=shape.y-y
+          const t=shape.area>.5 ? Math.min(.9,.6*scale/Math.hypot(dx,dy)) : 0
+          const cx=x+t*dx, cy=y+t*dy, uncertain=score<.38
+          // Refinement can move a weak, partial fit onto a stronger one.
+          if(uncertain && shape.area<1 && result.some(p=>Math.hypot(cx-p.x,cy-p.y)<1.6*scale)) continue
+          result.push({x:cx,y:cy,r,label,circular:circular || shape.circular,
+            elongated:shape.area>.5 && !shape.circular,uncertain,fitted:true})
         }
         // The full sampling ring cannot fit at the frame edge. Keep
         // independent foreground regions there instead of dropping them.
         for(const p of objects) {
           if(Math.min(p.x,p.y,w-1-p.x,h-1-p.y)>Math.ceil(2*scale)) continue
-          if(fits.every(q=>Math.hypot(q.x-p.x,q.y-p.y)>.8*(q.r+p.r)))
+          if(result.every(q=>Math.hypot(q.x-p.x,q.y-p.y)>.8*(q.r+p.r)))
             result.push({...p,label,uncertain:true})
         }
         return result
@@ -343,7 +389,7 @@ function detectOvals(image, colour, badges=[]) {
     if(probe) {
       const cores=smallCores(level,channel,peaks)
       if(cores) {
-        const matches=groupOvals(label,level,channel,cores.mask,cores.peaks,[],cores.radius)
+        const matches=groupOvals(label,level,channel,cores.mask,cores.peaks,[],cores.radius,mask)
         // A weak core mask must not hide a valid full-size group. Choose
         // one result, never combine counts from the two masks.
         if(matches.length) {
