@@ -16,3 +16,4 @@ dist/
 *.pem
 .DS_Store
 Thumbs.db
+!docs/preview.png
