@@ -10,7 +10,7 @@ const Photos=(()=>{
   // worker boundary. No user file names or code are inserted in the script.
   async function analyze(pixels) {
     if(!window.Worker) return detect(pixels)
-    const source=[detectOvals,blisterPills,detectPolygons,trayShapes,detect].join('\n')+
+    const source=[detectOvals,blisterPills,detectPolygons,trayShapes,mixedPills,detect].join('\n')+
       '\nself.onmessage=e=>postMessage(detect(e.data))'
     const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}))
     let worker
@@ -133,7 +133,7 @@ const Photos=(()=>{
       const isCapsule=p=>p.label.endsWith('膠囊')
       const shaped=marks.filter(p=>p.label.endsWith('形錠')).length>=2
       const capsules=marks.filter(isCapsule)
-      if(limit>1.25 && capsules.filter(p=>p.r<15).length>=(shaped?2:3)) {
+      if(!marks[0]?.mixed && limit>1.25 && capsules.filter(p=>p.r<15).length>=(shaped?2:3)) {
         const other=marks.filter(p=>!p.label.endsWith('膠囊') && !p.uncertain)
         const scale=other.reduce((s,p)=>Math.min(s,62/p.r),Math.min(2,limit))
         if(scale>1.25) {

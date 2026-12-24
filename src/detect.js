@@ -725,6 +725,8 @@ function detect(image) {
     ...ovals.filter(separate).map(p=>marker(p,p.label,p.uncertain))
   ]
   const checkPacks=typeof module==='object' ? require('./blister') : blisterPills
-  return checkPacks(image,colour,loose,component,badges).sort((a,b)=>a.y-b.y || a.x-b.x)
+  const initial=checkPacks(image,colour,loose,component,badges)
+  const mixedTray=typeof module==='object' ? require('./mixed') : mixedPills
+  return (mixedTray(image,initial) || initial).sort((a,b)=>a.y-b.y || a.x-b.x)
 }
 if (typeof module === 'object') module.exports = { detect }
