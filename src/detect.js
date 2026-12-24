@@ -239,13 +239,22 @@ function detect(image) {
   const viable=caps.filter(p=>p.closure<.76 && p.score>=.65 &&
     (p.contrast>52 || (p.score>.82 && p.closure<.68 && p.seam<42)))
   const reliable=distinct(viable.filter(p=>p.quality>.96))
+  function samePair(p,q,tolerance) {
+    return (diff(p.one,q.one)<tolerance && diff(p.two,q.two)<tolerance) ||
+      (diff(p.one,q.two)<tolerance && diff(p.two,q.one)<tolerance)
+  }
+  const families=[]
+  const strong=distinct(viable.filter(p=>p.quality>.90),true)
+  for(const p of strong) {
+    if(families.some(q=>samePair(p,q,85))) continue
+    if(strong.some(q=>p!==q && samePair(p,q,55))) families.push(p)
+  }
+  const mixed=families.length>=2
   const length=reliable.length>=3 ? median(reliable.map(p=>p.dist+2*p.r)) : 0
   const pairs=distinct(viable.map(p=>{
     // The size bonus should not promote a background patch paired with
     // an unrelated capsule end. Both colours must match a strong pair.
-    const similar=length && reliable.some(q=>
-      (diff(q.one,p.one)<60 && diff(q.two,p.two)<60) ||
-      (diff(q.two,p.one)<60 && diff(q.one,p.two)<60))
+    const similar=length && reliable.some(q=>samePair(p,q,mixed?45:60))
     const relative=similar ? Math.abs((p.dist+2*p.r)/length-1) : 1
     return {...p,score:p.quality+Math.max(0,.145-.52*relative)}
   }).filter(p=>p.score>=.91),true)
@@ -253,7 +262,7 @@ function detect(image) {
   // learned from intact capsules. Start at a rounded end, then verify both
   // interiors and reject any hypothesis that crosses an existing body.
   function recover(group) {
-    if (group.length<3) return []
+    if(group.length<2 || group.length===2 && (!mixed || group.some(p=>p.quality<.9))) return []
     const r=median(group.map(p=>p.r))
     const dist=median(group.map(p=>p.dist))
     const palette=group.map(p=>[p.one,p.two].sort((a,b)=>a[0]+a[1]+a[2]-b[0]-b[1]-b[2]))
@@ -265,14 +274,15 @@ function detect(image) {
       if(end.votes<Math.min(8,1.9*Math.sqrt(r)) || Math.abs(end.r-r)>.55*r || !clear(end)) continue
       const one=sample(end.x,end.y,r)
       const index=diff(one,colours[0])<diff(one,colours[1])?0:1
-      if(diff(one,colours[index])>58) continue
+      const tolerance=mixed?34:58
+      if(diff(one,colours[index])>tolerance) continue
       for(const [u,v] of normals) {
         const ex=end.x+dist*u, ey=end.y+dist*v
         if(ex<r || ey<r || ex>=w-r || ey>=h-r) continue
         const x=(end.x+ex)/2, y=(end.y+ey)/2
         if(!clear({x,y,r}) || !clear({x:ex,y:ey,r})) continue
         const two=sample(ex,ey,r)
-        if(diff(two,colours[1-index])>58) continue
+        if(diff(two,colours[1-index])>tolerance) continue
         let fit=0
         for(const side of [-1,1]) {
           const target=colours[side<0?index:1-index]
@@ -300,13 +310,29 @@ function detect(image) {
           const off=((k+.5)/12-.5)*dist
           sides+=support(x+off*u-v*r*sign,y+off*v+u*r*sign,-v,u,Math.max(2,Math.round(.22*r)))
         }
+        if(mixed && (sides/24<.48 || fit<17)) continue
         candidates.push({x,y,r,u,v,dist,one,two,contrast:diff(one,two),
           score:fit/24+arc*.45+sides/24*.55, quality:0})
       }
     }
     return distinct(candidates,true)
   }
-  pairs.push(...recover(pairs.filter(p=>p.contrast>90)))
+  // Learning the two halves independently across unrelated capsules can
+  // pair a tablet with bare tray. Learn only from matching pairs.
+  const unmatched=new Set(pairs.filter(p=>p.contrast>90))
+  for(const p of unmatched) {
+    const group=[...unmatched].filter(q=>!mixed || Math.abs(p.r-q.r)<.23*p.r && samePair(p,q,55))
+    for(const q of group) unmatched.delete(q)
+    pairs.push(...recover(group))
+  }
+  // Restore a compressed capsule if both ends and the side walls agree
+  // with multiple already accepted capsules, at their own size.
+  if(mixed) for(const p of viable) {
+    if(p.quality<.78 || !pairs.every(q=>separateCapsules(p,q))) continue
+    const peers=pairs.filter(q=>q.quality>.9 && Math.abs(p.r-q.r)<.2*q.r &&
+      Math.abs(p.dist-q.dist)<.18*q.dist && samePair(p,q,40))
+    if(peers.length>=2) pairs.push(p)
+  }
   const tablets=distinct(ends.filter(p=>p.score>=.75 && p.votes>=13))
   const radius=median(tablets.map(p=>p.r))
   const references=tablets.map(p=>({...p,rgb:sample(p.x,p.y,p.r)}))
@@ -478,8 +504,34 @@ function detect(image) {
     return b>g+range*.3 ? '粉' : '紅'
   }
 
+  // On a neutral tray, separate pale pink from red and account for
+  // yellow, orange and teal bodies darkened by a shadow or printing.
+  function trayColour(rgb) {
+    const [r,g,b]=rgb
+    const max=Math.max(r,g,b),range=max-Math.min(r,g,b)
+    if(max>150 && range<17) return '白'
+    if(Math.min(g,r)>166 && Math.abs(r-g)<.16*range && b<r-34) return '黃'
+    if(g>r+20 && g>b+10) return '綠'
+    if(g>r+60 && Math.abs(g-b)<.19*range) return '青'
+    if(g>r+28 && g>b+7) return '綠'
+    if(b>r+25 && b>=g+4 && r<g-10) return '藍'
+    if(r===max && range>=18) {
+      if(r>204 && r-g>=18 && g-b<.50*range && b>140) return '粉'
+      if(r-g<.36*range && (range>68 || r>171 && range>48)) return '黃'
+      if(r-g<.58*range && range<67) return '米白'
+      if(g-b>.22*range && range>60) return '橙'
+    }
+    return colour(rgb)
+  }
+
   function capsuleLabel(p) {
-    const a=colour(p.one), b=colour(p.two)
+    const tint=rgb=>{
+      if(!mixed && !outlines.length) return colour(rgb)
+      return Math.min(...rgb)>190 && Math.max(...rgb)-Math.min(...rgb)<30 ? '白' : trayColour(rgb)
+    }
+    const a=tint(p.one), b=tint(p.two)
+    if(outlines.length && [a,b].includes('綠') && [a,b].includes('青') &&
+       p.contrast>90 && Math.min(p.one[1],p.two[1])<145) return '深淺綠色膠囊'
     if(a!==b) return [a,b].sort().join('／')+'膠囊'
     return (p.contrast>85?'深淺':'')+a+'色膠囊'
   }
@@ -506,7 +558,8 @@ function detect(image) {
     ? Math.min(...cream)>1.16*Math.max(...white) || Math.min(...white)>1.16*Math.max(...cream)
     : creamSize>1.16*whiteSize || whiteSize>1.16*creamSize)
   function tabletName(p) {
-    let name=colour(p.one)
+    const green=p.one[1]>p.one[0]+25 && p.one[1]>p.one[2]+10
+    let name=outlines.length || green ? trayColour(p.one) : colour(p.one)
     // Chroma quantisation can nudge a beige tablet across the pink boundary.
     if(name==='粉' && warm>=6 && warm>neutral.length*.75 && p.one[1]-p.one[2]>=9 &&
        Math.abs(p.r-creamSize)<.16*creamSize) name='米白'
@@ -612,6 +665,29 @@ function detect(image) {
     // exposed tray enclosed by a cluster of larger objects.
     .filter(p=>!tabletsOnly.some(q=>overlaps(p,q) && (q.r>1.24*p.r || (p.score<.93 && q.score>=1))) &&
       ovals.filter(q=>q.r>1.5*p.r && Math.hypot(p.x-q.x,p.y-q.y)<2.3*q.r).length<3)
+  const silhouettes=typeof module==='object' ? require('./silhouettes') : trayShapes
+  // A tray dominated by touching ovals lacks separated silhouettes. In
+  // that case use the existing fits that separate adjacent objects.
+  const ovalTray=ovals.length>=6 && ovals.length>2*(polygons.length+retained.length+tabletsOnly.length)
+  const bodies=retained.filter(q=>q.quality>=.96||q.contrast>52)
+  const outlines=ovalTray?[]:silhouettes(image,component,bodies,clearOfBody,tabletsOnly)
+  if(outlines.length) {
+    for(let i=retained.length-1;i>=0;i--) {
+      const q=retained[i]
+      if(q.quality<.96 && q.contrast<=52 && outlines.some(p=>p.r>1.4*q.r&&overlaps(p,q)))retained.splice(i,1)
+    }
+    for(const p of outlines) {
+      // Prefer directly measured straight sides over a fitted circle.
+      // A short trapezoid can also have nearly equal width and height.
+      const flat=polygons.find(q=>Math.hypot(q.x-p.x,q.y-p.y)<.35*p.r &&
+        Math.abs(p.r-q.r)<.23*p.r && (p.shape==='圓' || q.score>=.93 && /梯形|正方形|長方形/.test(q.label)))
+      p.label=flat?.label ?? (trayColour(p.rgb)+'色'+p.shape+'錠')
+    }
+    for(let i=polygons.length-1;i>=0;i--) {
+      if(outlines.some(q=>overlaps(q,polygons[i])))polygons.splice(i,1)
+    }
+    polygons.push(...outlines)
+  }
   const separate=p=>!polygons.some(q=>overlaps(p,q))
   const loose=[
     ...retained.map(p=>marker(p,capsuleName(p),p.quality<.96)),

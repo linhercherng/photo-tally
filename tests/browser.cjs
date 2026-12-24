@@ -4,6 +4,7 @@ const { pathToFileURL } = require('node:url')
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const { scene } = require('./scene')
+const { mixedTablets } = require('./rounded')
 const { pack, dark } = require('./pack')
 const zlib = require('node:zlib')
 
@@ -344,6 +345,27 @@ async function checkPolygons(browser) {
     assert.equal(await page.locator('#groups .name').count(),expected.length)
   }
   assert.ok(workers>=cases.length)
+  // A correct total can conceal two half-tablets and a missed capsule.
+  // Check the centre and label of each object, including the scored ones.
+  const {img,truth}=mixedTablets()
+  const actual=await page.evaluate(async base64=>{
+    const source=new Image()
+    source.src='data:image/png;base64,'+base64
+    await source.decode()
+    const canvas=document.createElement('canvas')
+    canvas.width=source.width
+    canvas.height=source.height
+    canvas.getContext('2d').drawImage(source,0,0)
+    const jpeg=await new Promise(done=>canvas.toBlob(done,'image/jpeg',.55))
+    const photo=await Photos.read(jpeg)
+    URL.revokeObjectURL(photo.url)
+    return photo.marks
+  },encode(img).toString('base64'))
+  assert.equal(actual.length,truth.length,JSON.stringify(actual))
+  for(const [x,y,label] of truth) {
+    const local=actual.filter(p=>Math.hypot(p.x-x,p.y-y)<8)
+    assert.deepEqual(local.map(m=>m.label),[label],label+' at '+[x,y])
+  }
   assert.deepEqual(errors,[])
   await page.close()
 }

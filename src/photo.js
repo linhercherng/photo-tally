@@ -10,7 +10,7 @@ const Photos=(()=>{
   // worker boundary. No user file names or code are inserted in the script.
   async function analyze(pixels) {
     if(!window.Worker) return detect(pixels)
-    const source=[detectOvals,blisterPills,detectPolygons,detect].join('\n')+
+    const source=[detectOvals,blisterPills,detectPolygons,trayShapes,detect].join('\n')+
       '\nself.onmessage=e=>postMessage(detect(e.data))'
     const url=URL.createObjectURL(new Blob([source],{type:'text/javascript'}))
     let worker
@@ -129,15 +129,33 @@ const Photos=(()=>{
       let marks=await analyzeAt(Math.min(1,limit))
       // Tiny capsule ends are easily quantized into the same gradient bin.
       // Re-evaluate at finer spacing only for a repeated capsule group.
-      // Keep large tablets within the detector's radius range. Adopt a
-      // complete pass only if it retains the other confident objects.
-      if(limit>1.25 && marks.filter(p=>p.r<15 && p.label.endsWith('膠囊')).length>=3) {
+      // Keep large tablets within the detector's radius range.
+      const isCapsule=p=>p.label.endsWith('膠囊')
+      const shaped=marks.filter(p=>p.label.endsWith('形錠')).length>=2
+      const capsules=marks.filter(isCapsule)
+      if(limit>1.25 && capsules.filter(p=>p.r<15).length>=(shaped?2:3)) {
         const other=marks.filter(p=>!p.label.endsWith('膠囊') && !p.uncertain)
         const scale=other.reduce((s,p)=>Math.min(s,62/p.r),Math.min(2,limit))
         if(scale>1.25) {
           const fine=await analyzeAt(scale)
-          if(fine.filter(p=>p.label.endsWith('膠囊')).length>=3 && other.every(p=>
+          // In a mixed tray, enlarging a JPEG can erase a scored edge.
+          // Prefer the native pass if it retained more distinct bodies.
+          const complete=fine.filter(isCapsule)
+          const doubtful=items=>items.filter(p=>p.uncertain).length
+          const stable=!shaped || fine.length>marks.length ||
+            (fine.length===marks.length && (complete.length>capsules.length || doubtful(fine)<=doubtful(marks)))
+          if(stable && complete.length>=3 && other.every(p=>
             fine.some(q=>q.label===p.label && Math.hypot(q.x-p.x,q.y-p.y)<p.r))) marks=fine
+          else if(shaped && stable && complete.length>capsules.length &&
+              complete.filter(p=>!p.uncertain).length>=3 &&
+              capsules.every(p=>complete.some(q=>Math.hypot(q.x-p.x,q.y-p.y)<p.r))) {
+            // Enlarging may resolve the second half of a capsule while
+            // losing a faint tablet. Keep an unmatched native tablet only
+            // outside every new outline, including the elongated ends.
+            const isolated=other.filter(p=>fine.every(q=>
+              Math.hypot(q.x-p.x,q.y-p.y)>(isCapsule(q)?p.r+2.5*q.r:.89*(p.r+q.r))))
+            marks=fine.concat(isolated.map(p=>({...p,uncertain:true}))).sort((a,b)=>a.y-b.y || a.x-b.x)
+          }
         }
       }
       // Keep only a small preview in the strip, even for 12 MP camera files.
