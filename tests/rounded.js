@@ -41,4 +41,4 @@ function mixedTablets(){
     [160,180,'黃色圓錠'],[275,181,'白／紫膠囊'],[389,180,'紅／黃膠囊']]
   return {img,truth}
 }
-module.exports={mixedTablets}
+module.exports={mixedTablets,tablet}

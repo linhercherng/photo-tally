@@ -669,11 +669,23 @@ function detect(image) {
   // A tray dominated by touching ovals lacks separated silhouettes. In
   // that case use the existing fits that separate adjacent objects.
   const ovalTray=ovals.length>=6 && ovals.length>2*(polygons.length+retained.length+tabletsOnly.length)
-  const bodies=retained.filter(q=>q.quality>=.96||q.contrast>52)
-  const outlines=ovalTray?[]:silhouettes(image,component,bodies,clearOfBody,tabletsOnly)
+  // Recovered pairs have no second measured end. Let the tray detector
+  // test for two separate tablet bodies before reserving that area.
+  const inferred=q=>mixed && q.quality===0
+  const bodies=retained.filter(q=>q.quality>=.96 || q.contrast>52)
+  const outlines=ovalTray?[]:silhouettes(image,component,bodies.filter(q=>!inferred(q)),clearOfBody,tabletsOnly,bodies)
   if(outlines.length) {
     for(let i=retained.length-1;i>=0;i--) {
       const q=retained[i]
+      if(inferred(q)) {
+        const ends=[-1,1].map(sign=>outlines.find(p=>p.r>1.22*q.r &&
+          Math.hypot(p.x-q.x-sign*q.u*q.dist/2,p.y-q.y-sign*q.v*q.dist/2)<.85*p.r))
+        if(ends[0] && ends[1] && ends[0]!==ends[1])retained.splice(i,1)
+        else for(let j=outlines.length-1;j>=0;j--) {
+          if(!clearOfBody(outlines[j],q,.67))outlines.splice(j,1)
+        }
+        continue
+      }
       if(q.quality<.96 && q.contrast<=52 && outlines.some(p=>p.r>1.4*q.r&&overlaps(p,q)))retained.splice(i,1)
     }
     for(const p of outlines) {
@@ -687,6 +699,23 @@ function detect(image) {
       if(outlines.some(q=>overlaps(q,polygons[i])))polygons.splice(i,1)
     }
     polygons.push(...outlines)
+    // A deep score may split a trapezoid into two short trapezoids.
+    // Require a continuous surface and two whole examples at the same
+    // scale before joining fragments. Never join by label alone.
+    for(const p of polygons) {
+      if(!p.uncertain || !p.label.endsWith('梯形錠'))continue
+      const q=polygons.find(q=>q!==p && q.label===p.label && Math.abs(q.r-p.r)<.22*p.r &&
+        Math.hypot(q.x-p.x,q.y-p.y)<.95*(p.r+q.r))
+      if(!q)continue
+      const x=(p.x+q.x)/2,y=(p.y+q.y)/2,r=p.r+q.r
+      const rgb=sample(x,y,r*.7)
+      if([p,q].some(a=>diff(sample(a.x,a.y,a.r),rgb)>38))continue
+      const peers=outlines.filter(a=>a.label===p.label && a.r>.75*r && a.r<.98*r &&
+        a.quality>.82 && diff(a.rgb,rgb)<38)
+      if(peers.length<2)continue
+      polygons[polygons.indexOf(p)]={x,y,r:median(peers.map(a=>a.r)),label:p.label,uncertain:true}
+      polygons.splice(polygons.indexOf(q),1)
+    }
   }
   const separate=p=>!polygons.some(q=>overlaps(p,q))
   const loose=[

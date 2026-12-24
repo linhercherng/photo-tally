@@ -1,6 +1,6 @@
 // Measure complete silhouettes on a plain tray. Use the border to estimate
 // the background (including a gentle illumination gradient).
-function trayShapes({width:w,height:h,data},component,caps,clearOfBody,rounds) {
+function trayShapes({width:w,height:h,data},component,caps,clearOfBody,rounds,neutralCaps=caps) {
   if(w<64 || h<64) return []
   const n=w*h, span=Math.min(w,h)
   const median=a=>a.sort((a,b)=>a-b)[a.length>>1]
@@ -63,7 +63,7 @@ function trayShapes({width:w,height:h,data},component,caps,clearOfBody,rounds) {
 
   // A light capsule end can join a nearby neutral tablet through a
   // shadow. Clear only this auxiliary mask inside known capsule bodies.
-  for(const capsule of caps) {
+  for(const capsule of neutralCaps) {
     const {x,y,r,dist,u,v}=capsule,half=dist/2
     const box=half+1.1*r
     for(let j=Math.max(0,Math.floor(y-box));j<=Math.min(h-1,y+box);j++) {
@@ -132,10 +132,10 @@ function trayShapes({width:w,height:h,data},component,caps,clearOfBody,rounds) {
   // The same edge can be weak on one half of a pill and strong on
   // the other. Keep independent candidates until the final vote.
   const channels=[
-    [softTint,[5]], [pale,[130,133,136]], [neutral,[54,60,63,68]],
+    [softTint,[5]], [pale,[129,130,133,136]], [neutral,[54,60,63,68]],
     [score,[10,25,38,50,66,73,93,120]], [tint,[9,14,23,38,65]],
     [rise,[119,125,129,132]], [lum,[218,225,232,239]],
-    [gradient,[7,11,17,25,36,50]]
+    [gradient,[7,9,11,17,25,36,50]]
   ]
   for(const [field,levels] of channels) for(const threshold of levels) {
     const edge=field===gradient

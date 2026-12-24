@@ -3,7 +3,7 @@ const assert=require('node:assert/strict')
 const {detect}=require('../src/detect')
 const {scene}=require('./scene')
 
-const {mixedTablets}=require('./rounded')
+const {mixedTablets,tablet}=require('./rounded')
 
 function check(img,truth){
   const marks=detect(img)
@@ -28,4 +28,20 @@ test('mixed capsule colours do not recover a capsule between a round pill and ba
       [100+140*i,285,29,[145,179,165]])
   }
   check(scene(items),items.map(([x,y])=>[x,y,y===70?'紅／黃膠囊':y===165?'白／青膠囊':'綠色圓錠']))
+})
+
+test('adjacent orange and white tablets are not the two ends of a missing capsule',()=>{
+  const capsules=[]
+  for(let i=0;i<3;i++) {
+    capsules.push([89+145*i,66,20,[193,127,99],[148,170,182],.05],
+      [90+145*i,139,18,[127,99,220],[239,236,232],-.1])
+  }
+  const img=scene(capsules)
+  const truth=capsules.map(([x,y])=>[x,y,y===66?'橙／藍膠囊':'白／紫膠囊'])
+  for(const [x,y,n] of [[86,270,8],[380,245,6],[201,236,8],[253,280,6]]) {
+    const vertices=Array.from({length:n},(_,i)=>[27*Math.cos(i*2*Math.PI/n),27*Math.sin(i*2*Math.PI/n)])
+    tablet(img,x,y,vertices,7,.05,n===8?[172,172,170]:[194,128,104])
+    truth.push([x,y,n===8?'白色八邊形錠':'橙色六邊形錠'])
+  }
+  check(img,truth)
 })
