@@ -16,20 +16,23 @@ function detect(image) {
 
   // Smoothing before the gradient keeps faint white-on-white boundaries
   // while reducing sensor noise and small printed characters.
-  function gradients() {
+  function gradients(channel=-1, scratch=dx) {
     for (let i=0; i<size; i++) {
-      gray[i] = (data[4*i]+2*data[4*i+1]+data[4*i+2])/4
+      gray[i] = channel<0 ? (data[4*i]+2*data[4*i+1]+data[4*i+2])/4 : data[4*i+channel]*.5
     }
     for (let i=2; i<size-2; i++) {
-      dx[i] = (gray[i-2]+4*gray[i-1]+6*gray[i]+4*gray[i+1]+gray[i+2])/16
+      scratch[i] = (gray[i-2]+4*gray[i-1]+6*gray[i]+4*gray[i+1]+gray[i+2])/16
     }
     for (let i=2*w; i<size-2*w; i++) {
-      gray[i] = (dx[i-2*w]+4*dx[i-w]+6*dx[i]+4*dx[i+w]+dx[i+2*w])/16
+      gray[i] = (scratch[i-2*w]+4*scratch[i-w]+6*scratch[i]+4*scratch[i+w]+scratch[i+2*w])/16
     }
     for (let i=3*w; i<size-3*w; i++) {
-      const u = dx[i] = gray[i+1]-gray[i-1]
-      const v = dy[i] = gray[i+w]-gray[i-w]
-      mag[i] = Math.sqrt(u*u+v*v)
+      const u=gray[i+1]-gray[i-1], v=gray[i+w]-gray[i-w]
+      const strength=Math.sqrt(u*u+v*v)
+      if(channel>=0 && strength<=mag[i]) continue
+      dx[i]=u
+      dy[i]=v
+      mag[i]=strength
     }
   }
 
@@ -526,11 +529,10 @@ function detect(image) {
     mask[start]=0
     for(let head=0;head<size;head++) {
       const i=queue[head], a=i%w
-      for(const j of [i-1,i+1,i-w,i+w]) {
-        if(mask[j]!==kind || (a===0 && j===i-1) || (a===w-1 && j===i+1)) continue
-        queue[size++]=j
-        mask[j]=0
-      }
+      if(a>0 && mask[i-1]===kind) { queue[size++]=i-1; mask[i-1]=0 }
+      if(a<w-1 && mask[i+1]===kind) { queue[size++]=i+1; mask[i+1]=0 }
+      if(mask[i-w]===kind) { queue[size++]=i-w; mask[i-w]=0 }
+      if(mask[i+w]===kind) { queue[size++]=i+w; mask[i+w]=0 }
     }
     return size
   }
@@ -601,10 +603,21 @@ function detect(image) {
     const disc=rounds.find(q=>q.r<.85*p.r && Math.hypot(q.x-p.x,q.y-p.y)<.65*p.r)
     if(disc) Object.assign(p,{x:disc.x,y:disc.y,r:Math.max(p.r,disc.r*1.95),uncertain:true})
   }
+  // A many-sided tablet can also cast a convincing circle vote or be
+  // included in a similarly coloured oval group. Keep one marker only.
+  const findPolygons=typeof module==='object' ? require('./polygons') : detectPolygons
+  const polygons=findPolygons(image,colour,component,{dx,dy,mag,gradients})
+    .filter(p=>retained.every(q=>clearOfBody(p,q)))
+    // Reject fragments of scored round tablets and small patches of
+    // exposed tray enclosed by a cluster of larger objects.
+    .filter(p=>!tabletsOnly.some(q=>overlaps(p,q) && (q.r>1.24*p.r || (p.score<.93 && q.score>=1))) &&
+      ovals.filter(q=>q.r>1.5*p.r && Math.hypot(p.x-q.x,p.y-q.y)<2.3*q.r).length<3)
+  const separate=p=>!polygons.some(q=>overlaps(p,q))
   const loose=[
     ...retained.map(p=>marker(p,capsuleName(p),p.quality<.96)),
-    ...tabletsOnly.map(p=>marker(p,tabletName(p),p.score<.87)),
-    ...ovals.map(p=>marker(p,p.label,p.uncertain))
+    ...polygons.map(p=>marker(p,p.label,p.uncertain)),
+    ...tabletsOnly.filter(separate).map(p=>marker(p,tabletName(p),p.score<.87)),
+    ...ovals.filter(separate).map(p=>marker(p,p.label,p.uncertain))
   ]
   const checkPacks=typeof module==='object' ? require('./blister') : blisterPills
   return checkPacks(image,colour,loose,component,badges).sort((a,b)=>a.y-b.y || a.x-b.x)

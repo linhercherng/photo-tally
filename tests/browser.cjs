@@ -272,11 +272,88 @@ async function checkCompressed(browser) {
   await page.close()
 }
 
+// Check the actual JPEG encoder, worker and camera input. A matching
+// total alone cannot distinguish a split tablet from a missed one.
+async function checkPolygons(browser) {
+  const page=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.goto(pathToFileURL(path.resolve('index.html')).href)
+  let workers=0
+  page.on('worker',()=>workers++)
+  const cases=await page.evaluate(async()=>{
+    const canvas=document.createElement('canvas')
+    canvas.width=960
+    canvas.height=720
+    const g=canvas.getContext('2d')
+    g.fillStyle='#eeeae5'
+    g.fillRect(0,0,960,720)
+    const expected=[]
+    const shapes=['正方形','梯形','三角形','五邊形','六邊形','八邊形']
+    for(let row=0;row<3;row++) for(let col=0;col<6;col++) {
+      const n=[4,4,3,5,6,8][col]
+      const x=155+130*col, y=160+200*row, r=[62,49,57][row]
+      const points=col===0 ? [[-1,-1],[1,-1],[1,1],[-1,1]] :
+        col===1 ? [[-.5,-.8],[.5,-.8],[1,.8],[-1,.8]] :
+        Array.from({length:n},(_,k)=>[Math.cos(2*k*Math.PI/n),Math.sin(2*k*Math.PI/n)])
+      const rgb=['#3473d3','#d357a3','#339b73'][row]
+      expected.push([x,y,['藍色','粉色','綠色'][row]+shapes[col]+'錠'])
+      g.save()
+      g.translate(x,y)
+      g.rotate(row*(col+1)*.29)
+      g.beginPath()
+      g.moveTo((points[0][0]+points[n-1][0])*r/2,(points[0][1]+points[n-1][1])*r/2)
+      points.forEach(([u,v],i)=>{
+        const [a,b]=points[(i+1)%n]
+        g.arcTo(u*r,v*r,a*r,b*r,.14*r)
+      })
+      g.closePath()
+      g.fillStyle=rgb
+      g.shadowColor='rgba(0,0,0,.25)'
+      g.shadowOffsetY=3
+      g.shadowBlur=3
+      g.fill()
+      if(row===1) {
+        g.shadowColor='transparent'
+        g.fillStyle='rgba(0,0,0,.32)'
+        g.fillRect(-r*.4,-1.5,r*.8,3)
+      }
+      g.restore()
+    }
+    const cases=[]
+    for(const scale of [1,.5]) {
+      const image=document.createElement('canvas')
+      image.width=canvas.width*scale
+      image.height=canvas.height*scale
+      image.getContext('2d').drawImage(canvas,0,0,image.width,image.height)
+      cases.push({scale,expected,base64:image.toDataURL('image/jpeg',.4).split(',')[1]})
+    }
+    return cases
+  })
+  for(const {scale,expected,base64} of cases) {
+    const name='shapes-'+scale+'.jpg'
+    await page.locator('#camera').setInputFiles({name,mimeType:'image/jpeg',buffer:Buffer.from(base64,'base64')})
+    await page.waitForFunction(width=>current?.width===width && document.querySelector('#busy').hidden,960*scale)
+    const marks=await page.evaluate(()=>current.marks)
+    assert.equal(marks.length,expected.length,'JPEG at scale '+scale)
+    for(const [x,y,label] of expected) {
+      const nearby=marks.filter(p=>Math.hypot(p.x/scale-x,p.y/scale-y)<15)
+      assert.deepEqual(nearby.map(p=>p.label),[label],label+' at '+[x,y]+' scale '+scale)
+    }
+    assert.equal(await page.locator('.mark').count(),expected.length)
+    assert.equal(await page.locator('#groups .name').count(),expected.length)
+  }
+  assert.ok(workers>=cases.length)
+  assert.deepEqual(errors,[])
+  await page.close()
+}
+
 async function check() {
   const browser=await chromium.launch()
   try {
     await checkCamera(browser)
     await checkCompressed(browser)
+    await checkPolygons(browser)
     const page=await browser.newPage({viewport:{width:1440,height:940}})
     const errors=[]
     page.on('pageerror',e=>errors.push(e.message))
